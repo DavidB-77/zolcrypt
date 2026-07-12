@@ -1,0 +1,14 @@
+.{
+    .name = .zolcrypt,
+    .version = "0.1.0",
+    .minimum_zig_version = "0.15.2",
+    .fingerprint = 0x66a95b9ac3310460,
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        "LICENSE",
+        "NOTICE",
+        "README.md",
+    },
+}

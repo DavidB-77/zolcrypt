@@ -1,0 +1,124 @@
+zolcrypt — the pure-Zig, FFI-free cryptography a live Solana validator runs.
+Copyright (c) 2026 the Vexor authors.
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+zolcrypt is the cryptographic leaf extracted, unmodified, from the Vexor
+validator (an independent, Zig-native Solana validator). Every module here is
+`std`-only — zero C FFI, zero external build graph. It is the exact code that
+runs in production and votes on Solana testnet, and its outputs are gated
+byte-for-byte against the canonical reference implementations by the KATs
+carried alongside it.
+
+These components were written in Zig using the Apache-2.0 projects below as
+REFERENCE IMPLEMENTATIONS and DIFFERENTIAL TEST ORACLES — reading their source,
+reimplementing the behavior in Zig, and verifying bit-for-bit against their
+published vectors. zolcrypt links NONE of their code at runtime.
+
+
+═══════════════════════════════════════════════════════════════════════════════
+1. Ed25519 — src/ed25519/
+═══════════════════════════════════════════════════════════════════════════════
+
+The Ed25519 subtree is two layers:
+
+  VEXOR-AUTHORED orchestration + API (src/ed25519/root.zig):
+    the double-base scalar-multiply (doubleBaseMul), the w-NAF machinery and
+    lookup tables, the three explicitly-named verify predicates and the
+    verify-strictness matrix, signPureZig, and verifyBatchStrict. The consensus
+    verify() path (src/ed25519.zig) is deliberately bare std.crypto.sign.Ed25519
+    (cofactored, Agave/dalek/cluster-equivalent) and is NEVER routed through
+    this subtree. Informed by Sig's ed25519.zig (which credits the dalek
+    curve25519-dalek IFMA backend), but not a verbatim copy.
+
+  CREDITED FLOOR — the field-element + point vector kernels (avx512.zig,
+  generic.zig) and the wycheproof KAT corpus (wycheproof.zig): carried as the
+  verbatim numeric floor, credited and not claimed as from-scratch. They are the
+  dalek-cryptography curve25519-dalek vectorized IFMA algorithm at the bit level
+  (canonical RFC 8032 curve25519 arithmetic). Reached via Syndica's Sig:
+      Project : Sig — https://github.com/syndica/sig — Apache-2.0
+      Files   : lib/crypto/ed25519/avx512.zig, generic.zig, wycheproof.zig
+    * avx512.zig  — AVX-512 IFMA (vpmadd52) parallel field backend. Builds and
+      passes on Zig 0.15.2 under -mcpu=znver4.
+    * generic.zig — portable @Vector fallback for targets without avx512ifma.
+    * wycheproof.zig — Google Project Wycheproof EDDSA test vectors (Apache-2.0),
+      carried verbatim as a KAT corpus.
+
+  DECOUPLING: every Sig-internal namespace dependency (sig.*, lib.solana.*,
+  build-options, the `common` module) was removed; the subtree compiles with
+  only `std`. The API was reshaped to take raw wire bytes. Three predicates are
+  exposed — consensus verify() (std.crypto, cofactored, UNCHANGED), verifyStrict
+  (== Firedancer Ballet fd_ed25519_verify == dalek verify_strict), and
+  verifyLenientCofactorless (for audited comparison; not wired to consensus) —
+  and pinned by the 3-way KAT matrix in ed25519/kat.zig.
+
+  Differential oracle (not vendored): Firedancer Ballet
+  (https://github.com/firedancer-io/firedancer, Apache-2.0) fd_ed25519_verify.
+  Agave (https://github.com/anza-xyz/agave, Apache-2.0) is the consensus
+  acceptance ground truth.
+
+
+═══════════════════════════════════════════════════════════════════════════════
+2. BN254 (alt_bn128) + Poseidon — src/bn254/
+═══════════════════════════════════════════════════════════════════════════════
+
+The BN254 group ops (G1/G2 add, scalar-mul, compress/decompress), the
+optimal-ate pairing, and the Poseidon-BN254 hash are Vexor's own Zig
+implementation. They run inside transaction execution (the sol_alt_bn128_* /
+sol_poseidon syscalls) → account state → bank_hash, so every output is
+byte-exact-gated (src/bn254/kat.zig).
+
+  BASE FIELD Fp — src/bn254/fiat_fp.zig: the one component carried as-is — the
+  machine-generated, formally-verified fiat-crypto Montgomery reduction for the
+  BN254 base-field prime. A mathematical artifact identical regardless of who
+  runs the extractor; the verbatim generator banner is retained.
+      Project : fiat-crypto — https://github.com/mit-plv/fiat-crypto
+      License : MIT / Apache-2.0 / BSD-1-Clause (tri-licensed)
+
+  TOWER / GROUPS / PAIRING / SERIALIZATION — Vexor-authored, written fresh
+  against the standard published algorithms, informed by:
+      - Syndica's Sig (Apache-2.0) — field-tower shape, group law, pairing
+        structure.
+      - Firedancer Ballet (Apache-2.0) — the alt_bn128 syscall byte contract and
+        subgroup-check semantics; differential oracle.
+      - solana-bn254 v3.2.1 / ark-bn254 (Apache-2.0) — the authoritative Agave
+        wire/serialization/error semantics (endianness, flag bytes, length).
+
+  POSEIDON — src/bn254/poseidon.zig + poseidon_params.zig: Vexor-authored
+  permutation over the BN254 scalar field. Round constants (ark) and MDS
+  matrices originate from light-poseidon v0.2.0 / circomlib v2.0.5 (bn254_x5),
+  taken from Firedancer's fd_poseidon_params.c and converted out of Fr-Montgomery
+  form to normal residues (gen_poseidon_params.py) for byte-identical output.
+      - light-poseidon v0.2.0 (Apache-2.0) — https://github.com/Lightprotocol/light-poseidon
+      - circomlib v2.0.5 (GPL-3.0, parameters/spec reference only) — https://github.com/iden3/circomlib
+      - Firedancer Ballet (Apache-2.0) — parameter source + differential oracle.
+
+  KAT vectors (src/bn254/kat.zig): solana-bn254 v3.2.1 / Firedancer test_bn254.c
+  (absolute pins) plus an independent oracle — go-ethereum EIP-196/197 precompile
+  fixtures (bn256Add/ScalarMul/Pairing), py_ecc-computed G2 vectors, and
+  solana-bn254 v3.2.1 compression constants. Poseidon vectors from Firedancer
+  test_poseidon.c.
+
+
+═══════════════════════════════════════════════════════════════════════════════
+3. BLAKE3, LtHash, and the precompiles
+═══════════════════════════════════════════════════════════════════════════════
+
+  BLAKE3 (src/blake3.zig) — a thin wrapper over pure-Zig std.crypto.hash.Blake3.
+  LtHash (src/lthash.zig) — the 2048-byte / 1024-lane u16 lattice hash used in
+  bank-hash computation; @Vector-accelerated (vpaddw/vpsubw on AVX-512), matching
+  Agave's lattice-hash account accumulator semantics.
+  Precompiles (src/ed25519_precompile.zig, secp256k1.zig, secp256r1.zig) —
+  Vexor-authored parsers/verifiers for the Solana Ed25519SigVerify /
+  KeccakSecp256k1 / Secp256r1SigVerify (SIMD-0075) precompiles, built on
+  std.crypto. Agave is the behavioral reference for their acceptance semantics.
+
+
+Excluded on extraction: the BLS12-381 syscall module (bls12_381_syscall.zig /
+bls12_381.zig), which links the vendored `blst` C library via FFI, is NOT part
+of zolcrypt — this package is FFI-free by construction.
+
+"Agave", "Firedancer", "Sig", and "Solana" are trademarks of their respective
+owners. This notice is provided in the spirit of Apache-2.0 attribution for work
+that was reimplemented with the above projects as reference.
+
+Full Apache-2.0 license text: https://www.apache.org/licenses/LICENSE-2.0
