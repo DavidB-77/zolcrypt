@@ -83,17 +83,21 @@ zolcrypt/
 ├── LICENSE                  # Apache-2.0
 ├── NOTICE                   # full, file-by-file attribution ledger (authoritative)
 ├── README.md                 # this file
+├── BUILDING.md              # toolchain, build targets, optimize modes, cross-compilation
+├── TESTING.md               # test architecture, coverage categories, per-gate guide
 └── src/
     ├── root.zig                   # public module surface: re-exports + aggregate `test { ... }` root
-    ├── hash.zig                   # Hash / Pubkey / Signature (32/64-byte extern structs, SHA-256)
-    ├── lthash.zig                 # LtHash — 2048-byte / 1024-lane u16 lattice hash
-    ├── blake3.zig                 # std.crypto.hash.Blake3 wrapper
+    ├── hash.zig                   # Hash / Pubkey / Signature (32/64-byte extern structs, SHA-256) + KATs
+    ├── lthash.zig                 # LtHash — 2048-byte / 1024-lane u16 lattice hash + algebraic-law tests
+    ├── blake3.zig                 # std.crypto.hash.Blake3 wrapper + official BLAKE3-team vectors
     ├── ed25519.zig                # verify() / verifyShred() / sign() / generateKeypair() — Vexor's call-site API
     ├── ed25519/
     │   ├── root.zig               # Vexor-authored: doubleBaseMul, w-NAF tables, verifyStrict,
     │   │                          # verifyLenientCofactorless, verifyBatchStrict, signPureZig
     │   ├── avx512.zig             # AVX-512 IFMA (vpmadd52) field backend  [credited floor, via Sig]
     │   ├── generic.zig            # portable @Vector fallback             [credited floor, via Sig]
+    │   ├── crosscheck.zig         # generic-vs-AVX512-IFMA backend cross-consistency + std oracle
+    │   ├── fuzz.zig               # adversarial/edge/fuzz: malformed inputs never panic, garbage → reject
     │   ├── wycheproof.zig         # Google Wycheproof EDDSA KAT corpus (150-vector, machine-generated)
     │   └── kat.zig                # wycheproof strict-verdict matrix + ACCEPT round-trips + 3-way matrix
     ├── ed25519_precompile.zig     # Ed25519SigVerify111... precompile parser/verifier
@@ -108,6 +112,7 @@ zolcrypt/
         ├── fiat_fp.zig             # BN254 base-field Fp Montgomery reduction  [verbatim fiat-crypto artifact]
         ├── poseidon.zig            # Poseidon-BN254 permutation + poseidonHash()
         ├── poseidon_params.zig     # round constants (ark) + MDS, de-Montgomery'd to normal Fr
+        ├── fuzz.zig                # adversarial/edge/fuzz + algebraic group laws: not-on-curve reject, never-panic
         └── kat.zig                 # absolute + independent-oracle byte-exact vectors
 ```
 
@@ -115,12 +120,12 @@ Line counts (via `wc -l`, this revision):
 
 | Group | Files | Lines |
 | --- | --- | --- |
-| Core types / hashes (`hash.zig`, `lthash.zig`, `blake3.zig`) | 3 | 160 |
-| Ed25519 (`ed25519.zig` + `ed25519/*.zig`) | 6 | 3,048 |
+| Core types / hashes (`hash.zig`, `lthash.zig`, `blake3.zig`) | 3 | 453 |
+| Ed25519 (`ed25519.zig` + `ed25519/*.zig`, incl. `crosscheck.zig` + `fuzz.zig`) | 8 | 3,470 |
 | Precompiles (`ed25519_precompile.zig`, `secp256k1.zig`, `secp256r1.zig`) | 3 | 1,434 |
-| BN254 + Poseidon (`bn254.zig` + `bn254/*.zig`) | 9 | 11,196 |
-| **`src/` total** | **21** | **15,892** |
-| Build + docs (`build.zig`, `build.zig.zon`, `LICENSE`, `NOTICE`, `README.md`) | 5 | 503 |
+| BN254 + Poseidon (`bn254.zig` + `bn254/*.zig`, incl. `fuzz.zig`) | 10 | 11,544 |
+| **`src/` total** (incl. `root.zig`) | **25** | **16,955** |
+| Build + docs (`build.zig`, `build.zig.zon`, `LICENSE`, `NOTICE`, `README.md`, `BUILDING.md`, `TESTING.md`) | 7 | — |
 
 (`bn254/poseidon_params.zig` alone is 7,226 lines — it is machine-derived round-constant/MDS-matrix data, not hand-written logic; `bn254/fiat_fp.zig` at 2,032 lines is the fiat-crypto-generated field reduction, also machine output. The hand-authored orchestration code is a small fraction of the raw line count.)
 
@@ -169,6 +174,8 @@ git clone https://github.com/DavidB-77/zolcrypt.git
 cd zolcrypt
 zig build test --summary all
 ```
+
+See **[BUILDING.md](BUILDING.md)** for toolchain, build targets, optimize modes, and cross-compilation, and **[TESTING.md](TESTING.md)** for the test architecture, coverage categories, and per-gate guide.
 
 ## Usage
 
@@ -263,24 +270,29 @@ For every KAT, the test asserts that the pure-Zig output is bit-for-bit identica
 Confirmed by running the suite in this revision (`zig build test --summary all`, `zig-0.15.2`, cores 28-31, `nice -n 19` / `taskset`):
 
 ```
-Build Summary: 15/15 steps succeeded; 131/131 tests passed      (Debug)
-Build Summary: 15/15 steps succeeded; 164/164 tests passed      (ReleaseSafe, -Doptimize=ReleaseSafe)
+Build Summary: 21/21 steps succeeded; 190/191 tests passed; 1 skipped   (Debug)
+Build Summary: 21/21 steps succeeded; 246/246 tests passed              (ReleaseSafe, -Doptimize=ReleaseSafe)
 ```
 
-The gap between 131 and 164 is `std.testing.refAllDecls`-style declaration coverage that only expands under `ReleaseSafe`'s stricter analysis, plus safety-checked paths that add extra sub-tests — both are the same source-level test count, exercised more thoroughly at the higher optimize level.
+The single Debug "skipped" is the AVX-512 IFMA generic-vs-IFMA cross-check arm, correctly skipped on the self-hosted backend (which does not select the `vpmadd52` kernels); under ReleaseSafe it runs and passes. The gap between 191 and 246 is the `avx512.zig` IFMA kernels' own inline declarations being pulled into the compiled graph when the backend is selected, plus `std.testing.refAllDecls`-style declaration coverage that expands under LLVM — the same source-level tests, exercised more thoroughly at the higher optimize level. **Both Debug and ReleaseSafe must be green**; only ReleaseSafe exercises the production shred-verify AVX-512 backend (see [TESTING.md](TESTING.md#7-generic-vs-avx512-ifma-cross-check-the-critical-one)).
 
 Per-module breakdown (Debug run):
 
 | Test artifact | `zig build` step | Tests | What it proves |
 | --- | --- | --- | --- |
-| `test-root` | `zig build test-root` | 61 | Aggregate: hashes + lthash + blake3 + all re-exports |
+| `test-root` | `zig build test-root` | 76 | Aggregate: SHA-256/`Hash`/`Pubkey`/`Signature` KATs + LtHash algebra + BLAKE3 vectors + all re-exports |
 | `test-ed25519` | `zig build test-ed25519` | 12 | `ed25519.zig` sign/verify round-trip |
 | `test-ed25519-core` | `zig build test-ed25519-core` | 14 | Pure-Zig ed25519 core: Wycheproof + ACCEPT + 3-way strictness matrix |
+| `test-ed25519-crosscheck` | `zig build test-ed25519-crosscheck` | 13 (+1 skipped) | Generic-vs-AVX512-IFMA backend cross-consistency + `std.crypto` oracle |
+| `test-ed25519-fuzz` | `zig build test-ed25519-fuzz` | 18 | Adversarial/edge/fuzz: malformed inputs never panic, garbage → reject |
 | `test-ed25519-precompile` | `zig build test-ed25519-precompile` | 12 | Ed25519SigVerify precompile parser + batch verify |
 | `test-secp256k1` | `zig build test-secp256k1` | 8 | secp256k1 ECDSA-Keccak recover + eth-address precompile |
 | `test-secp256r1` | `zig build test-secp256r1` | 10 | secp256r1 (P-256) SIMD-0075 precompile + low-S |
 | `test-bn254` | `zig build test-bn254` | 14 | BN254/`alt_bn128` group ops, pairing, compression, Poseidon byte-exact vectors |
-| **Total** | `zig build test` | **131** | |
+| `test-bn254-fuzz` | `zig build test-bn254-fuzz` | 13 | BN254 adversarial/edge/fuzz + algebraic group laws: not-on-curve reject, round-trips, never-panic |
+| **Total** | `zig build test` | **190 (+1 skipped)** | |
+
+See **[TESTING.md](TESTING.md)** for the full test architecture and the coverage categories (KATs, curve/structural edge cases, negative/adversarial parser inputs, seeded fuzz harnesses, algebraic group laws, round-trip consistency, and the generic-vs-AVX512-IFMA cross-check), and **[BUILDING.md](BUILDING.md)** for toolchain and optimize-mode details.
 
 Live output from the Ed25519 and BN254 KAT gates (`test-root` / `test-bn254`, Debug run), reproduced verbatim:
 
@@ -319,18 +331,22 @@ Sources cited by the corpus, per `NOTICE` and the KAT file headers:
 
 ```sh
 # Pin to cores 28-31, low CPU/IO priority, exactly as this README's own numbers were produced:
-nice -n 19 taskset -c 28-31 zig build test --summary all
+nice -n 19 ionice -c3 taskset -c 28-31 zig build test --summary all
 
 # Individual gates:
-nice -n 19 taskset -c 28-31 zig build test-ed25519-core
-nice -n 19 taskset -c 28-31 zig build test-bn254
-nice -n 19 taskset -c 28-31 zig build test-secp256k1
-nice -n 19 taskset -c 28-31 zig build test-secp256r1
-nice -n 19 taskset -c 28-31 zig build test-ed25519-precompile
-nice -n 19 taskset -c 28-31 zig build test-ed25519
+nice -n 19 ionice -c3 taskset -c 28-31 zig build test-ed25519-core
+nice -n 19 ionice -c3 taskset -c 28-31 zig build test-ed25519-crosscheck   # generic-vs-IFMA cross-check
+nice -n 19 ionice -c3 taskset -c 28-31 zig build test-ed25519-fuzz
+nice -n 19 ionice -c3 taskset -c 28-31 zig build test-bn254
+nice -n 19 ionice -c3 taskset -c 28-31 zig build test-bn254-fuzz
+nice -n 19 ionice -c3 taskset -c 28-31 zig build test-secp256k1
+nice -n 19 ionice -c3 taskset -c 28-31 zig build test-secp256r1
+nice -n 19 ionice -c3 taskset -c 28-31 zig build test-ed25519-precompile
+nice -n 19 ionice -c3 taskset -c 28-31 zig build test-ed25519
 
-# ReleaseSafe (matches the 164/164 figure above):
-nice -n 19 taskset -c 28-31 zig build test -Doptimize=ReleaseSafe --summary all
+# ReleaseSafe (matches the 246/246 figure above; the ONLY mode that runs the
+# AVX-512 IFMA generic-vs-IFMA cross-check on an IFMA-capable host):
+nice -n 19 ionice -c3 taskset -c 28-31 zig build test -Doptimize=ReleaseSafe --summary all
 
 # Formatting gate:
 zig fmt --check src build.zig
