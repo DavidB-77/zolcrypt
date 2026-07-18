@@ -47,10 +47,28 @@ pub fn millerLoop(ps: []const G1, qs: []const G2) Fp12 {
     }
     acc = acc.sq();
 
+    // FIX (bn254-pairing-t-update-order-2026-07-17): the two preprocessing line
+    // evaluations must be SUBTRACT-then-ADD, with the T-update on the ADD call
+    // -- not ADD-then-SUBTRACT-with-update-on-SUBTRACT as this read before. Both
+    // orderings multiply the SAME pair of line values into `acc` (`.mul` is
+    // commutative, so the accumulated product is identical either way), but
+    // `update` controls which line's result becomes the T carried into the main
+    // NAF loop below: subtract-then-add-with-update leaves T=2Q+Q=3Q; the
+    // previous add-then-subtract-with-update left T=2Q-Q=Q, silently corrupting
+    // every subsequent doubling/add in the loop with the wrong running multiple
+    // of Q. Reference: Firedancer Ballet `fd_bn254_miller_loop`,
+    // firedancer/src/ballet/bn254/fd_bn254_pairing.c:169-176 -- the two
+    // `fd_bn254_pairing_proj_add_sub` calls right after the initial `f =
+    // f^2`squaring pass `(is_add=0, add_point=0)` then `(is_add=1, add_point=1)`
+    // (Ballet's `add_point` == this file's `update`). Root-caused via a direct
+    // bilinearity check (e(P,Q1)*e(P,Q2) == e(P,Q1+Q2) failed pre-fix, passed
+    // post-fix) plus an independent py_ecc cross-check on the fuzz corpus's
+    // alt_bn128 pairing byte-mismatch cluster (seed _2633274 and others) --
+    // see CONFORMANCE-GAP-TRIAGE-PLAN-2026-07-17.md's alt_bn128 hard-cluster row.
     for (0..n) |i| {
-        projAddSub(&line, &t[i], ps[i], qs[i], true, false);
+        projAddSub(&line, &t[i], ps[i], qs[i], false, false);
         acc = acc.mul(line);
-        projAddSub(&line, &t[i], ps[i], qs[i], false, true);
+        projAddSub(&line, &t[i], ps[i], qs[i], true, true);
         acc = acc.mul(line);
     }
 
