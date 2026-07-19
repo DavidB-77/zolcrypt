@@ -244,6 +244,16 @@ pub fn recoverPublicKey(
     const s_bytes: [32]u8 = sig_bytes[32..64].*;
     scalar.rejectNonCanonical(r_bytes, .big) catch return error.InvalidSignature;
     scalar.rejectNonCanonical(s_bytes, .big) catch return error.InvalidSignature;
+    // secp256k1 s=0 fix (conformance grind): `rejectNonCanonical` only
+    // rejects scalars >= the curve order n (i.e. checks the UPPER bound),
+    // not the SEC1/ECDSA lower bound `1 <= r,s < n` — a signature with
+    // s=0 (or r=0) passed both `rejectNonCanonical` calls above and
+    // proceeded to a bogus-but-"successful" recovery. Agave's real
+    // `libsecp256k1::Signature::parse_overflowing`+recovery path rejects
+    // s=0 (and r=0) as `Secp256k1RecoverError::InvalidSignature`. Checked
+    // explicitly here since `rejectNonCanonical` structurally cannot catch
+    // an all-zero scalar (zero is always canonical/in-range).
+    if (allZero(&r_bytes) or allZero(&s_bytes)) return error.InvalidSignature;
 
     // Reconstruct x-coordinate from r.
     // If recovery_id & 2: x = r + n; validate x < p first.
@@ -317,6 +327,12 @@ fn cmpBytes(a: *const [32]u8, b: *const [32]u8) i8 {
         if (ab > bb) return 1;
     }
     return 0;
+}
+
+/// True if every byte in `bytes` is zero.
+/// @prov:crypto.secp256k1
+fn allZero(bytes: *const [32]u8) bool {
+    return std.mem.allEqual(u8, bytes, 0);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -505,4 +521,60 @@ test "full round-trip: sign, encode, verify" {
     @memcpy(buf[msg_off..][0..message.len], message);
 
     try verify(buf, &.{buf});
+}
+
+// conformance-grind fix (2026-07-18): SEC1/ECDSA requires 1 <= r,s < n.
+// `scalar.rejectNonCanonical` only enforces the UPPER bound (< n); an
+// all-zero r or s previously passed both canonical checks and proceeded to
+// a bogus "successful" recovery, where Agave's real
+// `libsecp256k1::Signature::parse_overflowing` + recovery path rejects s=0
+// (and r=0) as `Secp256k1RecoverError::InvalidSignature`. Confirmed against
+// the conformance corpus fixture `secp256k1/74f14be9...1355026.fix`
+// (r0=1, s=0, `expected r0=3` i.e. SECP256K1_INVALID_SIGNATURE).
+test "recoverPublicKey rejects s=0 (all-zero s scalar)" {
+    // @prov:crypto.secp256k1
+    const keypair = Ecdsa.KeyPair.generate();
+    const msg_hash = [_]u8{0x42} ** 32;
+    const signature = try keypair.signPrehashed(msg_hash, null);
+    var sig_bytes = signature.toBytes();
+    // r stays whatever the real signature produced (non-zero); zero only s.
+    @memset(sig_bytes[32..64], 0);
+    try std.testing.expectError(error.InvalidSignature, recoverPublicKey(&msg_hash, &sig_bytes, 0));
+    try std.testing.expectError(error.InvalidSignature, recoverPublicKey(&msg_hash, &sig_bytes, 1));
+    try std.testing.expectError(error.InvalidSignature, recoverPublicKey(&msg_hash, &sig_bytes, 2));
+    try std.testing.expectError(error.InvalidSignature, recoverPublicKey(&msg_hash, &sig_bytes, 3));
+}
+
+test "recoverPublicKey rejects r=0 (all-zero r scalar)" {
+    // @prov:crypto.secp256k1 — same lower-bound gap, defensive symmetric check.
+    const keypair = Ecdsa.KeyPair.generate();
+    const msg_hash = [_]u8{0x42} ** 32;
+    const signature = try keypair.signPrehashed(msg_hash, null);
+    var sig_bytes = signature.toBytes();
+    @memset(sig_bytes[0..32], 0);
+    try std.testing.expectError(error.InvalidSignature, recoverPublicKey(&msg_hash, &sig_bytes, 0));
+}
+
+test "recoverPublicKey still recovers a known-good non-zero signature" {
+    // @prov:crypto.secp256k1 — regression guard: the s=0/r=0 fix must not
+    // reject legitimate signatures with non-zero r,s.
+    const keypair = Ecdsa.KeyPair.generate();
+    const msg_hash = [_]u8{0x99} ** 32;
+    const signature = try keypair.signPrehashed(msg_hash, null);
+    const sig_bytes = signature.toBytes();
+    // r,s are cryptographically near-certain non-zero for a real signature.
+    try std.testing.expect(!allZero(sig_bytes[0..32]));
+    try std.testing.expect(!allZero(sig_bytes[32..64]));
+
+    var recovered_ok = false;
+    for (0..4) |candidate| {
+        const r: u2 = @intCast(candidate);
+        if (recoverPublicKey(&msg_hash, &sig_bytes, r)) |recovered| {
+            if (std.mem.eql(u8, &recovered.toUncompressedSec1(), &keypair.public_key.toUncompressedSec1())) {
+                recovered_ok = true;
+                break;
+            }
+        } else |_| {}
+    }
+    try std.testing.expect(recovered_ok);
 }
