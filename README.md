@@ -402,3 +402,7 @@ This package reimplements behavior from, and in some components carries verbatim
 ## Contributing
 
 This package tracks Vexor's live, in-production crypto leaf. Correctness changes here are expected to be gated the same way the existing code is: KAT-first, byte-exact against an independent published reference, with `zig build test` passing under both Debug and `ReleaseSafe` before a change is proposed. If you're adding a new primitive, follow the existing per-module `zig build test-<name>` pattern in `build.zig` so it gets its own named, individually runnable gate rather than being folded silently into `test-root`.
+
+---
+
+Apache-2.0. Part of the Vexor ecosystem — vexornode.xyz.
