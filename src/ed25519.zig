@@ -130,3 +130,32 @@ test "ed25519 verify invalid" {
 
     try std.testing.expect(!valid);
 }
+
+test "consensus default is verify_strict: cofactored-only case rejected" {
+    // Pins Port 1 (2026-07-29): the public consensus entrypoint `verify()`
+    // above must be strict, not stdlib-cofactored. If it is ever silently
+    // reverted to `verifyStdlib`, this test fails — nothing else in the suite
+    // exercises `verify()` against a case where strict and stdlib-cofactored
+    // disagree.
+    //
+    // Reuses cofactored case #4 from ed25519/kat.zig's LENIENT test / MATRIX:
+    // the plain Zig-stdlib cofactored verifier ACCEPTS it, verify_strict
+    // REJECTS it.
+    var msg: [32]u8 = undefined;
+    const msg_hex = "e47d62c63f830dc7a6851a0b1f33ae4bb2f507fb6cffec4011eaccd55b53f56c";
+    const msg_len = msg_hex.len / 2;
+    _ = try std.fmt.hexToBytes(msg[0..msg_len], msg_hex);
+    var pk: [32]u8 = undefined;
+    _ = try std.fmt.hexToBytes(&pk, "cdb267ce40c5cd45306fa5d2f29731459387dbf9eb933b7bd5aed9a765b88d4d");
+    var sig: [64]u8 = undefined;
+    _ = try std.fmt.hexToBytes(&sig, "160a1cb0dc9c0258cd0a7d23e94d8fa878bcb1925f2c64246b2dee1796bed5125ec6bc982a269b723e0668e540911a9a6a58921d6925e434ab10aa7940551a09");
+
+    try std.testing.expect(!verify(&sig, &pk, msg[0..msg_len]));
+
+    // Prove the test is checking strictness, not something broken: a normal
+    // valid signature must still be ACCEPTED by the same entrypoint.
+    const keypair = generateKeypair();
+    const valid_msg = "consensus default pin: ordinary valid signature";
+    const valid_sig = sign(keypair.secret, valid_msg);
+    try std.testing.expect(verify(&valid_sig, &keypair.public, valid_msg));
+}
