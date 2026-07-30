@@ -7,24 +7,33 @@
 //! build plan:
 //!   (a) Wycheproof EDDSA vectors — the strict verifier must match every
 //!       valid/invalid verdict byte-for-byte.
-//!   (b) ACCEPT + lenient-specific tests — valid sigs accepted; the
-//!       consensus `verify()` (std.crypto) still ACCEPTS the cofactored /
-//!       non-canonical cases Agave accepts (documented, NOT over-rejected).
-//!   (c) The 3-way semantic-divergence matrix (consensus-stdlib vs our
-//!       strict vs Sig-derived cofactorless-lenient) — the PROVEN fork
-//!       class (slot 415479361), pinned here so a future refactor that
-//!       accidentally routes consensus traffic through a strict/cofactorless
-//!       verifier fails loudly instead of forking live.
+//!   (b) ACCEPT tests — valid sigs accepted under both strict and the local
+//!       Zig-stdlib cofactored verifier.
+//!   (c) The 3-way semantic-divergence matrix (stdlib-cofactored vs our
+//!       strict vs Sig-derived cofactorless-lenient) — pins the byte-level
+//!       differences between the three predicates so a future refactor can
+//!       see exactly what changes if it swaps which one backs `verify()`.
+//!
+//!   CORRECTED 2026-07-29: this file used to label the plain Zig-stdlib
+//!   cofactored verifier "the consensus predicate" / "Agave/dalek/cluster
+//!   verdict" and to claim `vex_crypto/ed25519.zig verify()` delegates to it.
+//!   Both were wrong. Agave's real `Signature::verify()` resolves to
+//!   `verify_strict` (see ed25519.zig's `verify()` doc comment), and `verify()`
+//!   now calls `core.verifyStrict` directly, not this helper. What this file
+//!   actually pins is empirical: three independent local verifiers (Zig-stdlib
+//!   cofactored, our strict, our lenient-cofactorless) can disagree on the same
+//!   bytes, and case 4/5 below show a real disagreement — it does not show
+//!   what Agave accepts.
 const std = @import("std");
 const core = @import("root.zig");
 const wycheproof = @import("wycheproof.zig");
 
 const Ed25519 = std.crypto.sign.Ed25519;
 
-/// Consensus-path predicate under test: the EXACT verifier Vexor's
-/// `vex_crypto/ed25519.zig verify()` delegates to (std.crypto). Kept here so
-/// the 3-way matrix compares the real three predicates.
-fn verifyConsensusStdlib(sig: *const [64]u8, pubkey: *const [32]u8, message: []const u8) bool {
+/// Reference predicate for the matrix below: the plain Zig-stdlib cofactored
+/// verifier. NOT the consensus/Agave predicate (see file header) — kept only
+/// as one of three local implementations being differentially compared.
+fn verifyStdlibCofactored(sig: *const [64]u8, pubkey: *const [32]u8, message: []const u8) bool {
     const signature = Ed25519.Signature.fromBytes(sig.*);
     const public_key = Ed25519.PublicKey.fromBytes(pubkey.*) catch return false;
     signature.verify(message, public_key) catch return false;
@@ -80,29 +89,30 @@ test "ACCEPT: freshly-signed messages verify under strict + consensus + sign rou
         for (0..msg_len) |j| msg_buf[j] = @intCast((i + j) & 0xff);
         const msg = msg_buf[0..msg_len];
 
-        // Our own pure-Zig sign, then verify under strict + consensus.
+        // Our own pure-Zig sign, then verify under strict + stdlib-cofactored.
         const sig = core.signPureZig(secret, msg);
         try std.testing.expect(core.verifyStrict(&sig, &pubkey, msg));
-        try std.testing.expect(verifyConsensusStdlib(&sig, &pubkey, msg));
+        try std.testing.expect(verifyStdlibCofactored(&sig, &pubkey, msg));
 
         // Corrupt → all reject.
         var bad = sig;
         bad[i % 64] ^= 1;
         try std.testing.expect(!core.verifyStrict(&bad, &pubkey, msg));
-        try std.testing.expect(!verifyConsensusStdlib(&bad, &pubkey, msg));
+        try std.testing.expect(!verifyStdlibCofactored(&bad, &pubkey, msg));
         count += 1;
     }
     std.debug.print("[KAT b] ACCEPT round-trip: {d} keypairs signed+verified\n", .{count});
     try std.testing.expect(count >= 50);
 }
 
-test "LENIENT: consensus verify() still ACCEPTS the cofactored cases Agave accepts (no over-reject)" {
+test "LENIENT: Zig-stdlib cofactored verify still ACCEPTS the cofactored cases (documents the local disagreement)" {
     // Cases 4 & 5 from Sig/dalek's own eddsa vectors: "cofactored
-    // verification". These are ACCEPTED by std.crypto (== Agave/dalek == the
-    // live cluster consensus predicate). This is exactly why routing the
-    // consensus verify() through a strict/cofactorless verifier forked
-    // bank_hash at slot 415479361 — this KAT pins that the consensus
-    // predicate keeps accepting them.
+    // verification". These are ACCEPTED by the plain Zig-stdlib cofactored
+    // verifier and REJECTED by our strict/lenient-cofactorless verifiers (see
+    // the same two vectors in the MATRIX below). This does NOT mean Agave
+    // accepts them — see the file header correction — it documents that the
+    // stdlib verifier disagrees with the other two, which is exactly why it
+    // must never back the consensus path.
     const Vec = struct { msg: []const u8, pk: []const u8, sig: []const u8 };
     const cofactored = [_]Vec{
         .{
@@ -125,10 +135,10 @@ test "LENIENT: consensus verify() still ACCEPTS the cofactored cases Agave accep
         var sig: [64]u8 = undefined;
         _ = try std.fmt.hexToBytes(&sig, v.sig);
 
-        // Consensus predicate ACCEPTS (this is the load-bearing assertion).
-        try std.testing.expect(verifyConsensusStdlib(&sig, &pk, msg[0..msg_len]));
+        // Stdlib cofactored predicate ACCEPTS (this is the load-bearing assertion).
+        try std.testing.expect(verifyStdlibCofactored(&sig, &pk, msg[0..msg_len]));
     }
-    std.debug.print("[KAT b/lenient] consensus ACCEPTs {d} cofactored cases (parity preserved)\n", .{cofactored.len});
+    std.debug.print("[KAT b/lenient] stdlib-cofactored ACCEPTs {d} cofactored cases (local disagreement documented)\n", .{cofactored.len});
 }
 
 // ── (c) 3-way semantic-divergence matrix (the fork class, pinned) ──────────
@@ -137,7 +147,7 @@ const MatrixVec = struct {
     msg: []const u8,
     pk: []const u8,
     sig: []const u8,
-    want_consensus: bool, // std.crypto (Agave/dalek/cluster) verdict
+    want_consensus: bool, // plain Zig-stdlib cofactored verdict (NOT Agave/cluster — see file header)
     want_strict: bool, // our verifyStrict (== Ballet verify_strict)
     want_lenient: bool, // our verifyLenientCofactorless (== Sig cofactorless)
 };
@@ -149,15 +159,15 @@ const matrix = [_]MatrixVec{
     .{ .label = "small-order A", .want_consensus = false, .want_strict = false, .want_lenient = true, .msg = "9bd9f44f4dcc75bd531b56b2cd280b0bb38fc1cd6d1230e14861d861de092e79", .pk = "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa", .sig = "f7badec5b8abeaf699583992219b7b223f1df3fbbea919844e3f7c554a43dd43a5bb704786be79fc476f91d3f3f89b03984d8068dcf1bb7dfc6637b45450ac04" },
     .{ .label = "ordinary valid", .want_consensus = true, .want_strict = true, .want_lenient = true, .msg = "48656c6c6f", .pk = "7d4d0e7f6153a69b6242b522abbee685fda4420f8834b108c3bdae369ef549fa", .sig = "1c1ad976cbaae3b31dee07971cf92c928ce2091a85f5899f5e11ecec90fc9f8e93df18c5037ec9b29c07195ad284e63d548cd0a6fe358cc775bd6c1608d2c905" },
     .{ .label = "mixed orders", .want_consensus = true, .want_strict = true, .want_lenient = true, .msg = "9bd9f44f4dcc75bd531b56b2cd280b0bb38fc1cd6d1230e14861d861de092e79", .pk = "cdb267ce40c5cd45306fa5d2f29731459387dbf9eb933b7bd5aed9a765b88d4d", .sig = "9046a64750444938de19f227bb80485e92b83fdb4b6506c160484c016cc1852f87909e14428a7a1d62e9f22f3d3ad7802db02eb2e688b6c52fcd6648a98bd009" },
-    // The load-bearing pair: consensus ACCEPTS, both strict AND lenient REJECT.
-    .{ .label = "cofactored #4 (consensus-only accept)", .want_consensus = true, .want_strict = false, .want_lenient = false, .msg = "e47d62c63f830dc7a6851a0b1f33ae4bb2f507fb6cffec4011eaccd55b53f56c", .pk = "cdb267ce40c5cd45306fa5d2f29731459387dbf9eb933b7bd5aed9a765b88d4d", .sig = "160a1cb0dc9c0258cd0a7d23e94d8fa878bcb1925f2c64246b2dee1796bed5125ec6bc982a269b723e0668e540911a9a6a58921d6925e434ab10aa7940551a09" },
-    .{ .label = "cofactored #5 (consensus-only accept)", .want_consensus = true, .want_strict = false, .want_lenient = false, .msg = "e47d62c63f830dc7a6851a0b1f33ae4bb2f507fb6cffec4011eaccd55b53f56c", .pk = "cdb267ce40c5cd45306fa5d2f29731459387dbf9eb933b7bd5aed9a765b88d4d", .sig = "21122a84e0b5fca4052f5b1235c80a537878b38f3142356b2c2384ebad4668b7e40bc836dac0f71076f9abe3a53f9c03c1ceeeddb658d0030494ace586687405" },
+    // The load-bearing pair: plain Zig-stdlib cofactored ACCEPTS, both strict AND lenient REJECT.
+    .{ .label = "cofactored #4 (stdlib-cofactored-only accept)", .want_consensus = true, .want_strict = false, .want_lenient = false, .msg = "e47d62c63f830dc7a6851a0b1f33ae4bb2f507fb6cffec4011eaccd55b53f56c", .pk = "cdb267ce40c5cd45306fa5d2f29731459387dbf9eb933b7bd5aed9a765b88d4d", .sig = "160a1cb0dc9c0258cd0a7d23e94d8fa878bcb1925f2c64246b2dee1796bed5125ec6bc982a269b723e0668e540911a9a6a58921d6925e434ab10aa7940551a09" },
+    .{ .label = "cofactored #5 (stdlib-cofactored-only accept)", .want_consensus = true, .want_strict = false, .want_lenient = false, .msg = "e47d62c63f830dc7a6851a0b1f33ae4bb2f507fb6cffec4011eaccd55b53f56c", .pk = "cdb267ce40c5cd45306fa5d2f29731459387dbf9eb933b7bd5aed9a765b88d4d", .sig = "21122a84e0b5fca4052f5b1235c80a537878b38f3142356b2c2384ebad4668b7e40bc836dac0f71076f9abe3a53f9c03c1ceeeddb658d0030494ace586687405" },
     .{ .label = "S > L (non-canonical S)", .want_consensus = false, .want_strict = false, .want_lenient = false, .msg = "85e241a07d148b41e47d62c63f830dc7a6851a0b1f33ae4bb2f507fb6cffec40", .pk = "442aad9f089ad9e14647b1ef9099a1ff4798d78589e66f28eca69c11f582a623", .sig = "e96f66be976d82e60150baecff9906684aebb1ef181f67a7189ac78ea23b6c0e547f7690a0e2ddcd04d87dbc3490dc19b3b3052f7ff0538cb68afb369ba3a514" },
     .{ .label = "non-canonical R (lenient-only accept)", .want_consensus = false, .want_strict = false, .want_lenient = true, .msg = "9bedc267423725d473888631ebf45988bad3db83851ee85c85e241a07d148b41", .pk = "f7badec5b8abeaf699583992219b7b223f1df3fbbea919844e3f7c554a43dd43", .sig = "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffca8c5b64cd208982aa38d4936621a4775aa233aa0505711d8fdcfdaa943d4908" },
     .{ .label = "small-order A #11 (lenient-only accept)", .want_consensus = false, .want_strict = false, .want_lenient = true, .msg = "39a591f5321bbe07fd5a23dc2f39d025d74526615746727ceefd6e82ae65c06f", .pk = "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", .sig = "a9d55260f765261eb9b84e106f665e00b867287a761990d7135963ee0a7d59dca5bb704786be79fc476f91d3f3f89b03984d8068dcf1bb7dfc6637b45450ac04" },
 };
 
-test "MATRIX: consensus vs strict vs lenient verdicts are pinned (fork-class regression guard)" {
+test "MATRIX: stdlib-cofactored vs strict vs lenient verdicts are pinned (local-disagreement regression guard)" {
     for (matrix) |v| {
         var msg: [64]u8 = undefined;
         const msg_len = v.msg.len / 2;
@@ -167,12 +177,12 @@ test "MATRIX: consensus vs strict vs lenient verdicts are pinned (fork-class reg
         var sig: [64]u8 = undefined;
         _ = try std.fmt.hexToBytes(&sig, v.sig);
 
-        const got_consensus = verifyConsensusStdlib(&sig, &pk, msg[0..msg_len]);
+        const got_consensus = verifyStdlibCofactored(&sig, &pk, msg[0..msg_len]);
         const got_strict = core.verifyStrict(&sig, &pk, msg[0..msg_len]);
         const got_lenient = core.verifyLenientCofactorless(&sig, &pk, msg[0..msg_len]);
 
         std.testing.expectEqual(v.want_consensus, got_consensus) catch |e| {
-            std.debug.print("MATRIX consensus mismatch on '{s}'\n", .{v.label});
+            std.debug.print("MATRIX stdlib-cofactored mismatch on '{s}'\n", .{v.label});
             return e;
         };
         std.testing.expectEqual(v.want_strict, got_strict) catch |e| {
@@ -184,5 +194,5 @@ test "MATRIX: consensus vs strict vs lenient verdicts are pinned (fork-class reg
             return e;
         };
     }
-    std.debug.print("[KAT c] 3-way semantic matrix: {d} vectors pinned (consensus/strict/lenient)\n", .{matrix.len});
+    std.debug.print("[KAT c] 3-way semantic matrix: {d} vectors pinned (stdlib-cofactored/strict/lenient)\n", .{matrix.len});
 }

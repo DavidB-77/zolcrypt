@@ -12,7 +12,7 @@
 //!     (`doubleBaseMul`), the w-NAF machinery (`asNaf`) and NAF lookup tables,
 //!     the three explicitly-named verify predicates + the strictness matrix,
 //!     `signPureZig`, and `verifyBatchStrict`. Written as Vexor's own; the
-//!     consensus `verify()` deliberately stays bare `std.crypto` (see below).
+//!     consensus `verify()` now calls `verifyStrict` directly (see below).
 //!   * CREDITED FLOOR — the field-element + lane-packed point vector kernels
 //!     (avx512.zig IFMA / generic.zig portable @Vector). These are the
 //!     dalek-cryptography curve25519-dalek vectorized-IFMA algorithm at the
@@ -21,33 +21,34 @@
 //!     (Apache-2.0). Carried as the verbatim numeric floor and credited, NOT
 //!     claimed as from-scratch — the analogue of fiat-crypto for bn254.
 //! We decoupled Sig's `sig.crypto.ed25519` / `lib.solana.*` namespace wiring
-//! and reconciled the verify-strictness matrix against Vexor's already-live
+//! and reconciled the verify-strictness matrix against Vexor's live
 //! consensus routing (see the doc comment on `verifyStrict` /
 //! `verifyLenientCofactorless` below).
 //!
 //! ⚠️ SEMANTIC MATRIX — READ BEFORE WIRING A NEW CALL SITE ⚠️
-//! Three genuinely different ed25519 "accept" predicates exist in the wild,
-//! and conflating them is the proven fork mechanism (slot 415479361,
-//! 2026-06-15, see ../ed25519.zig's verify() doc comment):
-//!   1. `std.crypto.sign.Ed25519.Signature.verify` (Vexor consensus default,
+//! Three genuinely different ed25519 "accept" predicates exist in the wild:
+//!   1. `std.crypto.sign.Ed25519.Signature.verify` (plain Zig-stdlib,
 //!      UNTOUCHED by this module) — cofactored equality (accepts R that
 //!      differs from sB-hA by a low-order component) + rejects IDENTITY
-//!      (order-1) A/R only. This is Agave/dalek's production tx-verify
-//!      behavior and MUST stay the consensus path. This module never
-//!      overrides it.
+//!      (order-1) A/R only. CORRECTED 2026-07-29: this predicate is NOT
+//!      Agave/dalek's production tx-verify behavior and MUST NOT back the
+//!      consensus path — Agave's real `Signature::verify()` resolves to
+//!      `verify_strict` (#3 below; see ../ed25519.zig's `verify()` doc
+//!      comment for the crate-source citation). It is retained here only as
+//!      one of three predicates the KAT matrix differentially compares.
 //!   2. `verifyLenientCofactorless` (this file) — Sig-derived: EXACT
 //!      (cofactorless) equality, NO low-order rejection at all (not even
 //!      identity). Ported faithfully from Sig for completeness + future
-//!      audited comparison, but is NOT wired to the consensus `verify()`
-//!      path — its accept set is provably different from #1 on identity
-//!      A/R (see ed25519_kat.zig's 3-way divergence KAT). Do not route
-//!      consensus traffic through this without a boundary-soaked A/B gate.
+//!      audited comparison, and NOT wired to the consensus `verify()` path
+//!      — its accept set is provably different from #3 on identity A/R (see
+//!      kat.zig's 3-way divergence KAT). Do not route consensus traffic
+//!      through this without a boundary-soaked A/B gate.
 //!   3. `verifyStrict` (this file) — Sig-derived + Ballet-equivalent: EXACT
 //!      (cofactorless) equality + full low-order (order ≤8) rejection on
 //!      both A and R. This is the `verify_strict` family (matches
-//!      fd_ed25519_verify / dalek verify_strict). SAFE for the drop-safe
-//!      shred path (over-rejection just triggers repair, never a bank_hash
-//!      divergence) — this is what `verifyShred` now uses.
+//!      fd_ed25519_verify / dalek verify_strict) — this IS Agave's real
+//!      `Signature::verify()`, and is what the consensus `verify()` and
+//!      `verifyShred` both use now.
 const std = @import("std");
 const builtin = @import("builtin");
 
@@ -284,16 +285,17 @@ fn verifyCore(sig: *const [64]u8, pubkey: *const [32]u8, message: []const u8, mo
 
 /// Sig-derived LENIENT verify: exact/cofactorless equality, NO low-order
 /// rejection (not even identity). NOT wired to Vexor's consensus `verify()`
-/// — see the module doc-comment's semantic matrix. Exposed + KAT'd for
-/// future audited comparison only.
+/// (which uses `verifyStrict`) — see the module doc-comment's semantic
+/// matrix. Exposed + KAT'd for future audited comparison only.
 pub fn verifyLenientCofactorless(sig: *const [64]u8, pubkey: *const [32]u8, message: []const u8) bool {
     return verifyCore(sig, pubkey, message, .lenient_cofactorless);
 }
 
 /// Vexor-owned STRICT verify (Ballet/dalek verify_strict-equivalent): exact
-/// equality + full low-order (order ≤8) rejection on A and R. This is the
-/// AVX-512-accelerated replacement for the `fd_ed25519_verify` FFI on the
-/// drop-safe shred path (see ../ed25519.zig `verifyShred`).
+/// equality + full low-order (order ≤8) rejection on A and R. Matches
+/// Agave's real `Signature::verify()`, so this now backs both the consensus
+/// `verify()` path and the drop-safe shred path (see ../ed25519.zig
+/// `verify()` / `verifyShred`).
 pub fn verifyStrict(sig: *const [64]u8, pubkey: *const [32]u8, message: []const u8) bool {
     return verifyCore(sig, pubkey, message, .strict);
 }

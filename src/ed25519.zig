@@ -8,30 +8,37 @@ const std = @import("std");
 const builtin = @import("builtin");
 
 /// Vexor's OWN pure-Zig ed25519 core (vendored from Sig + decoupled; see
-/// ed25519/root.zig and src/vex_crypto/NOTICE). Under `-Dpure_zig` this
-/// drives the drop-safe shred verify path and the sign path — a fully
-/// FFI-free ed25519. The consensus verify() path below is UNCHANGED (it was
-/// always std.crypto pure-Zig, never FFI).
+/// ed25519/root.zig and src/vex_crypto/NOTICE). Drives the sign path and both
+/// verify paths below: the shred path via the backend selector, and the
+/// consensus path directly (see `verify()`, corrected 2026-07-29).
 const pure = @import("ed25519/root.zig");
 
-/// Verify a single Ed25519 signature — CONSENSUS-PATH default (Zig stdlib, Agave/dalek-equivalent
-/// acceptance criteria). Used by transaction sigverify (tx_ingest), gossip/CRDS, keypair, precompile.
+/// Verify a single Ed25519 signature — CONSENSUS-PATH default. Used by transaction sigverify
+/// (tx_ingest), gossip/CRDS, keypair, precompile.
 ///
-/// ⚠️ DO NOT route this to a verify_strict implementation. verify_strict REJECTS non-canonical /
-/// malleable ed25519 signatures that Agave/dalek (the cluster) ACCEPTS. Routing the consensus tx path
-/// through it caused a live bank_hash DIVERGENCE → fork-choice collapse → vote wedge (perf#1, slot
-/// 415479361, 2026-06-15: recent_resolved 547→1, no_bh +546). The AVX-512 win is captured on the
-/// shred path only via `verifyShred` (see below), which is drop-safe.
+/// CORRECTED 2026-07-29: this used to route to the cofactored stdlib verify on the claim that
+/// Agave/dalek accepts small-order-R signatures that strict verification rejects. That claim was
+/// wrong. Agave's actual `Signature::verify()` (perf/src/sigverify.rs: `signature.verify(...)`,
+/// which for solana-signature 2.3.0/3.4.0 resolves to `publickey.verify_strict(...)`) IS strict
+/// verification. Cofactored verify accepts signatures Agave rejects, so using it on the consensus
+/// path means executing transactions the rest of the cluster invalidates — an
+/// attacker-constructible bank_hash divergence, not a safety margin.
+///
+/// The incident this comment previously cited was real but misattributed: it came from routing
+/// this path through a separate FFI verify_strict implementation with its own bug, not from
+/// strictness as a policy. Agave itself runs strict continuously without wedging. Route the
+/// consensus verifier at `pure.verifyStrict` (differential-tested against dalek/ed25519-speccheck
+/// vectors) to match.
 pub fn verify(sig: *const [64]u8, pubkey: *const [32]u8, message: []const u8) bool {
-    return verifyStdlib(sig, pubkey, message);
+    return pure.verifyStrict(sig, pubkey, message);
 }
 
 /// SHRED-PATH verify (perf#1, scoped 2026-06-15). Under `-Dpure_zig` this uses Vexor's own pure-Zig
 /// verify_strict (AVX-512 IFMA on znver4, generic @Vector fallback) — the high-volume 8-worker shred
-/// sigverify hot path. SAFE to use verify_strict here (unlike the consensus path): shred signatures are
-/// leader-signed and canonical, and a rejected shred is DROP-SAFE — it just triggers FEC recovery /
-/// repair and can NEVER cause a bank_hash divergence (a shred is data availability, not consensus
-/// state). Falls back to stdlib otherwise.
+/// sigverify hot path. Strict verification is provably safe here on independent grounds from the
+/// consensus path (see `verify()`): shred signatures are leader-signed and canonical, and a rejected
+/// shred is DROP-SAFE — it just triggers FEC recovery / repair and can NEVER cause a bank_hash
+/// divergence (a shred is data availability, not consensus state). Falls back to stdlib otherwise.
 pub fn verifyShred(sig: *const [64]u8, pubkey: *const [32]u8, message: []const u8) bool {
     switch (active_backend) {
         // Vexor's own pure-Zig verify_strict (AVX-512 IFMA on znver4, generic
@@ -42,7 +49,8 @@ pub fn verifyShred(sig: *const [64]u8, pubkey: *const [32]u8, message: []const u
     }
 }
 
-/// Zig stdlib verify (Agave/dalek-equivalent). The consensus-path verifier.
+/// Zig stdlib cofactored verify. NOT Agave-equivalent (see `verify()` above) — retained only as
+/// the `.stdlib` backend fallback for `verifyShred`/`sign`, not used on the consensus path.
 fn verifyStdlib(sig: *const [64]u8, pubkey: *const [32]u8, message: []const u8) bool {
     const Ed25519 = std.crypto.sign.Ed25519;
 
@@ -56,8 +64,8 @@ fn verifyStdlib(sig: *const [64]u8, pubkey: *const [32]u8, message: []const u8) 
 // Backend selector — comptime, so the unused path is dead-stripped. The
 // shred-strict-verify + sign paths route unconditionally through Vexor's OWN
 // pure-Zig ed25519 core (FFI-free). `.stdlib` is retained in the enum as a
-// portable fallback but is not selected. The consensus verify() path above is
-// std.crypto pure-Zig directly, independent of this selector.
+// portable fallback but is not selected. The consensus verify() path above
+// calls `pure.verifyStrict` directly, independent of this selector.
 const Backend = enum { stdlib, pure_zig };
 const active_backend: Backend = .pure_zig;
 
