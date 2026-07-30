@@ -19,9 +19,8 @@ Check your compiler:
 zig version   # must print 0.15.2
 ```
 
-This repository was developed against an explicit compiler path
-(`/home/davidb/zig-0.15.2/zig`); substitute your own path if `zig` is not the
-0.15.2 build on your `PATH`.
+If `zig` on your `PATH` is not the 0.15.2 build, point at your own 0.15.2
+install directly, for example `$ZIG build test` with `ZIG=/path/to/zig-0.15.2/zig`.
 
 ## Build targets
 
