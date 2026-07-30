@@ -1,10 +1,10 @@
 # zolcrypt
 
-**The pure-Zig, FFI-free cryptography that a live Solana validator runs — extracted, with its byte-exactness proof carried alongside it.**
+**The pure-Zig, FFI-free cryptography that a live Solana validator runs, extracted with its byte-exactness proof carried alongside it.**
 
-`zolcrypt` is the cryptographic leaf of **Vexor**, an independent, Zig-native Solana validator, carved out as a standalone, dependency-free Zig package. Every module in this repository is `std`-only: **zero C FFI, zero vendored `.a`/`.so` archives, zero external build graph.** It implements the primitives a Solana validator needs to verify transaction signatures, run `alt_bn128`/Poseidon syscalls, and compute the account lattice hash that feeds `bank_hash` — and it ships the Known-Answer-Test (KAT) corpus that proves each one byte-exact against independent reference implementations.
+`zolcrypt` is the cryptographic leaf of **Vexor**, an independent, Zig-native Solana validator, carved out as a standalone, dependency-free Zig package. Every module in this repository is `std`-only: **zero C FFI, zero vendored `.a`/`.so` archives, zero external build graph.** It implements the primitives a Solana validator needs to verify transaction signatures, run `alt_bn128`/Poseidon syscalls, and compute the account lattice hash that feeds `bank_hash`. It also ships the Known-Answer-Test (KAT) corpus that proves each one byte-exact against independent reference implementations.
 
-This is not a from-scratch, never-before-seen cryptography library, and it does not claim to be. It is a **byte-compatibility artifact**: code written in Zig, informed by reading Agave, Firedancer Ballet, and Syndica's Sig as reference implementations and differential oracles, reimplementing their behavior, and gating every output against published/independent vectors. See [`NOTICE`](NOTICE) for the full, file-by-file attribution ledger — it is the authoritative source for "who wrote what," and this README summarizes it but does not replace it.
+This is not a from-scratch, never-before-seen cryptography library, and it does not claim to be. It is a **byte-compatibility artifact**: code written in Zig, informed by reading Agave, Firedancer Ballet, and Syndica's Sig as reference implementations and differential oracles, reimplementing their behavior, and gating every output against published/independent vectors. See [`NOTICE`](NOTICE) for the full, file-by-file attribution ledger. It is the authoritative source for "who wrote what," and this README summarizes it but does not replace it.
 
 > **Status:** pre-1.0, testnet-grade, **not independently security-audited**. Read [Honest limits](#honest-limits--what-this-is-not) before depending on this for anything that moves value.
 
@@ -31,21 +31,21 @@ This is not a from-scratch, never-before-seen cryptography library, and it does 
 
 `zolcrypt` packages the exact set of cryptographic routines a Solana validator's execution path needs, with no dependency outside the Zig standard library:
 
-- **Ed25519** — consensus-path signature verification (`std.crypto`, cofactored, Agave/dalek-equivalent acceptance), a drop-safe AVX-512 IFMA "strict" verify for the shred path, and a pure-Zig RFC 8032 signer.
-- **BN254 / `alt_bn128`** — G1/G2 point addition and scalar multiplication, compression/decompression, and the optimal-ate pairing check, implementing the same byte contract as the Solana `sol_alt_bn128_*` syscalls.
-- **Poseidon-BN254** — the permutation behind the `sol_poseidon` syscall.
-- **LtHash** — the 2048-byte / 1024-lane `u16` lattice hash used to accumulate account state into `bank_hash`, `@Vector`-accelerated.
-- **BLAKE3** — a thin wrapper over `std.crypto.hash.Blake3` (the `accountLtHash` hot path).
-- **SHA-256-backed core types** — `Hash`, `Pubkey`, `Signature`.
-- **Precompiles** — parsers/verifiers for the three Solana signature-verification precompile programs: `Ed25519SigVerify111...`, `KeccakSecp256k1...`, and `Secp256r1SigVerify...` (SIMD-0075).
+- **Ed25519**, consensus-path signature verification (`verifyStrict`, matching Agave's actual `Signature::verify()`), the same strict verifier with an AVX-512 IFMA fast path for the shred path, and a pure-Zig RFC 8032 signer.
+- **BN254 / `alt_bn128`**: G1/G2 point addition and scalar multiplication, compression/decompression, and the optimal-ate pairing check, implementing the same byte contract as the Solana `sol_alt_bn128_*` syscalls.
+- **Poseidon-BN254**: the permutation behind the `sol_poseidon` syscall.
+- **LtHash**: the 2048-byte / 1024-lane `u16` lattice hash used to accumulate account state into `bank_hash`, `@Vector`-accelerated.
+- **BLAKE3**: a thin wrapper over `std.crypto.hash.Blake3` (the `accountLtHash` hot path).
+- **SHA-256-backed core types**: `Hash`, `Pubkey`, `Signature`.
+- **Precompiles**: parsers/verifiers for the three Solana signature-verification precompile programs: `Ed25519SigVerify111...`, `KeccakSecp256k1...`, and `Secp256r1SigVerify...` (SIMD-0075).
 
-**Provenance, in one sentence:** this code was extracted from Vexor's `src/vex_crypto/` leaf — the stack that ships in Vexor's production binary and votes on Solana testnet today — and is republished here unmodified as a standalone Zig package, *not* copied at runtime from any other project. Some numeric floors (a field-arithmetic backend, a fiat-crypto artifact, a KAT corpus) are carried verbatim from Apache-2.0/MIT-licensed upstream projects and are credited as such; the orchestration, API surface, group law, pairing, Poseidon parameter conversion, and precompile logic are Vexor-authored. The full breakdown is in [`NOTICE`](NOTICE).
+**Provenance, in one sentence:** this code was extracted from Vexor's `src/vex_crypto/` leaf, the stack that ships in Vexor's production binary and votes on Solana testnet today, and is republished here unmodified as a standalone Zig package, *not* copied at runtime from any other project. Some numeric floors (a field-arithmetic backend, a fiat-crypto artifact, a KAT corpus) are carried verbatim from Apache-2.0/MIT-licensed upstream projects and are credited as such; the orchestration, API surface, group law, pairing, Poseidon parameter conversion, and precompile logic are Vexor-authored. The full breakdown is in [`NOTICE`](NOTICE).
 
 ## Why it exists / who it's for
 
-Pure-Zig, FFI-free Solana cryptography is not something you can `zig fetch` today as a standalone unit — it typically lives buried inside a validator's or client's source tree, coupled to that project's internal types, allocator conventions, and build graph. `zolcrypt` exists to close that gap:
+Pure-Zig, FFI-free Solana cryptography is not something you can `zig fetch` today as a standalone unit. It typically lives buried inside a validator's or client's source tree, coupled to that project's internal types, allocator conventions, and build graph. `zolcrypt` exists to close that gap:
 
-- **Validator and client authors** who want a Solana-crypto leaf they can vendor into a Zig project without pulling in a C toolchain, `blst`, `libsecp256k1`, or any other native dependency — which matters for reproducible builds, sandboxed/BPF-adjacent build environments, and trivial cross-compilation (the whole point of `zig build -Dtarget=...` is broken the moment you link a prebuilt `.a`).
+- **Validator and client authors** who want a Solana-crypto leaf they can vendor into a Zig project without pulling in a C toolchain, `blst`, `libsecp256k1`, or any other native dependency. That matters for reproducible builds, sandboxed/BPF-adjacent build environments, and trivial cross-compilation (the whole point of `zig build -Dtarget=...` is broken the moment you link a prebuilt `.a`).
 - **Solana tooling authors** (indexers, explorers, fuzzers, replay tools) who need byte-exact `alt_bn128`/Poseidon/Ed25519/precompile semantics in Zig without re-deriving them from Rust source.
 - **ZK / applied-crypto Zig developers** who want a BN254 tower (Fp/Fp2/Fp6/Fp12), pairing, and Poseidon implementation they can read, audit, and build on, with an existing byte-exact KAT harness as a starting point.
 - **Anyone auditing Vexor** who wants the crypto leaf isolated from the rest of the validator (networking, banking stage, gossip, ...) so it can be read and tested as a self-contained ~15.9k-line unit.
@@ -56,8 +56,8 @@ The unifying theme is **FFI-free by construction**: no `blst`, no `libsecp256k1`
 
 | Primitive | File(s) | Status | Verified against | Notable perf |
 | --- | --- | --- | --- | --- |
-| Ed25519 consensus verify | `ed25519.zig` (`verify`) | Shipping | `std.crypto` (Agave/dalek-equivalent, cofactored acceptance) | stdlib-speed; never routed through a strict verifier (see [Honest limits](#honest-limits--what-this-is-not)) |
-| Ed25519 strict verify (shred path) | `ed25519.zig` (`verifyShred`) → `ed25519/root.zig` (`verifyStrict`) | Shipping | 3-way consensus/strict/lenient matrix, dalek `verify_strict` semantics | AVX-512 IFMA (`vpmadd52`) on `znver4`; generic `@Vector` fallback on other targets |
+| Ed25519 consensus verify | `ed25519.zig` (`verify`) → `ed25519/root.zig` (`verifyStrict`) | Shipping | matches Agave's `Signature::verify()`, which resolves to `verify_strict`; differential-tested against dalek/ed25519-speccheck vectors | AVX-512 IFMA (`vpmadd52`) on `znver4`; generic `@Vector` fallback on other targets |
+| Ed25519 strict verify (shred path) | `ed25519.zig` (`verifyShred`) → `ed25519/root.zig` (`verifyStrict`) | Shipping | 3-way stdlib-cofactored/strict/lenient matrix, dalek `verify_strict` semantics | AVX-512 IFMA (`vpmadd52`) on `znver4`; generic `@Vector` fallback on other targets |
 | Ed25519 batch strict verify | `ed25519/root.zig` (`verifyBatchStrict`) | Shipping (internal API) | same 3-way matrix | double-base scalar-mul (`doubleBaseMul`) + w-NAF |
 | Ed25519 sign | `ed25519.zig` (`sign`) → `ed25519/root.zig` (`signPureZig`) | Shipping | byte-identical to `std.crypto` RFC 8032 signing | pure-Zig, FFI-free |
 | Ed25519 KAT corpus | `ed25519/wycheproof.zig`, `ed25519/kat.zig` | Shipping | Google Project Wycheproof EDDSA vectors | — |
@@ -188,8 +188,8 @@ const zc = @import("zolcrypt");
 ### Ed25519 — consensus-semantics verify
 
 ```zig
-// Cofactored, Agave/dalek/cluster-equivalent acceptance. This is the
-// verifier Vexor's transaction/gossip/keypair paths use.
+// Strict verification, matching Agave's actual Signature::verify(). This is
+// the verifier Vexor's transaction/gossip/keypair paths use.
 const ok: bool = zc.verify(&sig_64_bytes, &pubkey_32_bytes, message_bytes);
 // equivalently: zc.ed25519.verify(...)
 ```
@@ -255,7 +255,7 @@ const pk = zc.Pubkey.fromBytes(pubkey_bytes);
 const sig = zc.Signature.fromBytes(sig_bytes);
 ```
 
-> **Note on the Ed25519 "strict" API surface:** `verifyStrict`, `verifyLenientCofactorless`, `verifyBatchStrict`, `doubleBaseMul`, and `signPureZig` live in `src/ed25519/root.zig` and are used internally by `ed25519.zig` (`verifyShred` / `sign`), but `src/root.zig` does not currently re-export the `ed25519/root.zig` submodule itself, so they are not part of the package's external public API in this revision — only `zc.ed25519.verify`, `.verifyShred`, `.sign`, and `.generateKeypair` are reachable from outside the module. This is a real gap if you need the strict/batch verifier standalone; see [Roadmap](#roadmap).
+> **Note on the Ed25519 "strict" API surface:** `verifyStrict`, `verifyLenientCofactorless`, `verifyBatchStrict`, `doubleBaseMul`, and `signPureZig` live in `src/ed25519/root.zig` and are used internally by `ed25519.zig` (`verify`, `verifyShred`, and `sign`), but `src/root.zig` does not currently re-export the `ed25519/root.zig` submodule itself, so they are not part of the package's external public API in this revision, only `zc.ed25519.verify`, `.verifyShred`, `.sign`, and `.generateKeypair` are reachable from outside the module. This is a real gap if you need the strict/batch verifier standalone; see [Roadmap](#roadmap).
 
 ## Verification & correctness
 
@@ -270,27 +270,27 @@ For every KAT, the test asserts that the pure-Zig output is bit-for-bit identica
 Confirmed by running the suite in this revision (`zig build test --summary all`, `zig-0.15.2`, cores 28-31, `nice -n 19` / `taskset`):
 
 ```
-Build Summary: 21/21 steps succeeded; 190/191 tests passed; 1 skipped   (Debug)
-Build Summary: 21/21 steps succeeded; 246/246 tests passed              (ReleaseSafe, -Doptimize=ReleaseSafe)
+Build Summary: 21/21 steps succeeded; 214/215 tests passed; 1 skipped   (Debug)
+Build Summary: 21/21 steps succeeded; 270/270 tests passed              (ReleaseSafe, -Doptimize=ReleaseSafe)
 ```
 
-The single Debug "skipped" is the AVX-512 IFMA generic-vs-IFMA cross-check arm, correctly skipped on the self-hosted backend (which does not select the `vpmadd52` kernels); under ReleaseSafe it runs and passes. The gap between 191 and 246 is the `avx512.zig` IFMA kernels' own inline declarations being pulled into the compiled graph when the backend is selected, plus `std.testing.refAllDecls`-style declaration coverage that expands under LLVM — the same source-level tests, exercised more thoroughly at the higher optimize level. **Both Debug and ReleaseSafe must be green**; only ReleaseSafe exercises the production shred-verify AVX-512 backend (see [TESTING.md](TESTING.md#7-generic-vs-avx512-ifma-cross-check-the-critical-one)).
+The single Debug "skipped" is the AVX-512 IFMA generic-vs-IFMA cross-check arm, correctly skipped on the self-hosted backend (which does not select the `vpmadd52` kernels); under ReleaseSafe it runs and passes. The gap between 215 and 270 is the `avx512.zig` IFMA kernels' own inline declarations being pulled into the compiled graph when the backend is selected, plus `std.testing.refAllDecls`-style declaration coverage that expands under LLVM, the same source-level tests, exercised more thoroughly at the higher optimize level. **Both Debug and ReleaseSafe must be green**; only ReleaseSafe exercises the production shred-verify AVX-512 backend (see [TESTING.md](TESTING.md#7-generic-vs-avx512-ifma-cross-check-the-critical-one)).
 
 Per-module breakdown (Debug run):
 
 | Test artifact | `zig build` step | Tests | What it proves |
 | --- | --- | --- | --- |
-| `test-root` | `zig build test-root` | 76 | Aggregate: SHA-256/`Hash`/`Pubkey`/`Signature` KATs + LtHash algebra + BLAKE3 vectors + all re-exports |
-| `test-ed25519` | `zig build test-ed25519` | 12 | `ed25519.zig` sign/verify round-trip |
+| `test-root` | `zig build test-root` | 88 | Aggregate: SHA-256/`Hash`/`Pubkey`/`Signature` KATs + LtHash algebra + BLAKE3 vectors + all re-exports |
+| `test-ed25519` | `zig build test-ed25519` | 13 | `ed25519.zig` sign/verify round-trip |
 | `test-ed25519-core` | `zig build test-ed25519-core` | 14 | Pure-Zig ed25519 core: Wycheproof + ACCEPT + 3-way strictness matrix |
 | `test-ed25519-crosscheck` | `zig build test-ed25519-crosscheck` | 13 (+1 skipped) | Generic-vs-AVX512-IFMA backend cross-consistency + `std.crypto` oracle |
 | `test-ed25519-fuzz` | `zig build test-ed25519-fuzz` | 18 | Adversarial/edge/fuzz: malformed inputs never panic, garbage → reject |
-| `test-ed25519-precompile` | `zig build test-ed25519-precompile` | 12 | Ed25519SigVerify precompile parser + batch verify |
-| `test-secp256k1` | `zig build test-secp256k1` | 8 | secp256k1 ECDSA-Keccak recover + eth-address precompile |
+| `test-ed25519-precompile` | `zig build test-ed25519-precompile` | 19 | Ed25519SigVerify precompile parser + batch verify |
+| `test-secp256k1` | `zig build test-secp256k1` | 12 | secp256k1 ECDSA-Keccak recover + eth-address precompile |
 | `test-secp256r1` | `zig build test-secp256r1` | 10 | secp256r1 (P-256) SIMD-0075 precompile + low-S |
 | `test-bn254` | `zig build test-bn254` | 14 | BN254/`alt_bn128` group ops, pairing, compression, Poseidon byte-exact vectors |
 | `test-bn254-fuzz` | `zig build test-bn254-fuzz` | 13 | BN254 adversarial/edge/fuzz + algebraic group laws: not-on-curve reject, round-trips, never-panic |
-| **Total** | `zig build test` | **190 (+1 skipped)** | |
+| **Total** | `zig build test` | **214 (+1 skipped)** | |
 
 See **[TESTING.md](TESTING.md)** for the full test architecture and the coverage categories (KATs, curve/structural edge cases, negative/adversarial parser inputs, seeded fuzz harnesses, algebraic group laws, round-trip consistency, and the generic-vs-AVX512-IFMA cross-check), and **[BUILDING.md](BUILDING.md)** for toolchain and optimize-mode details.
 
@@ -299,14 +299,14 @@ Live output from the Ed25519 and BN254 KAT gates (`test-root` / `test-bn254`, De
 ```
 [KAT a] wycheproof strict: 138/138 vectors matched
 [KAT b] ACCEPT round-trip: 64 keypairs signed+verified
-[KAT b/lenient] consensus ACCEPTs 2 cofactored cases (parity preserved)
-[KAT c] 3-way semantic matrix: 9 vectors pinned (consensus/strict/lenient)
+[KAT b/lenient] stdlib-cofactored ACCEPTs 2 cofactored cases (local disagreement documented)
+[KAT c] 3-way semantic matrix: 9 vectors pinned (stdlib-cofactored/strict/lenient)
 [ABS g1_add] 2 FD vectors byte-exact
 [ABS g1_mul] 2 FD vectors byte-exact
 [ABS pairing] generator-pair=not-one, empty=one OK
 [IND g1_add] 4 go-ethereum EIP-197 vectors byte-exact
 [IND g1_mul] 6 go-ethereum EIP-197 vectors byte-exact
-[IND pairing] 4 go-ethereum EIP-197 vectors byte-exact
+[IND pairing] 5 go-ethereum EIP-197 vectors byte-exact
 [IND g2_add] 4 py_ecc-computed vectors byte-exact
 [IND g2_mul] 5 py_ecc-computed vectors byte-exact
 [IND compress] solana-bn254 v3.2.1 g1/g2 (flag=0 + flag=1 negated + infinity) round-trips byte-exact
@@ -344,7 +344,7 @@ nice -n 19 ionice -c3 taskset -c 28-31 zig build test-secp256r1
 nice -n 19 ionice -c3 taskset -c 28-31 zig build test-ed25519-precompile
 nice -n 19 ionice -c3 taskset -c 28-31 zig build test-ed25519
 
-# ReleaseSafe (matches the 246/246 figure above; the ONLY mode that runs the
+# ReleaseSafe (matches the 270/270 figure above; the ONLY mode that runs the
 # AVX-512 IFMA generic-vs-IFMA cross-check on an IFMA-capable host):
 nice -n 19 ionice -c3 taskset -c 28-31 zig build test -Doptimize=ReleaseSafe --summary all
 
@@ -361,11 +361,11 @@ Several modules carry inline `@prov:crypto.<domain>` comment tags at the top of 
 ## Honest limits / what this is not
 
 - **No BLS12-381.** The BLS12-381 syscall module in Vexor's source tree (`bls12_381.zig` / `bls12_381_syscall.zig`) links the vendored `blst` C library via FFI. It was deliberately **not** extracted into this package — `zolcrypt` is FFI-free by construction, and a pure-Zig BLS12-381 implementation does not exist here yet. See [Roadmap](#roadmap).
-- **Zig 0.15.2 pinned, not portable across Zig versions.** `build.zig.zon` sets `minimum_zig_version = "0.15.2"` and the package is developed/tested only against that exact toolchain (`/home/davidb/zig-0.15.2/zig`). It has not been validated on other 0.15.x point releases, 0.14.x, or nightly Zig.
+- **Zig 0.15.2 pinned, not portable across Zig versions.** `build.zig.zon` sets `minimum_zig_version = "0.15.2"` and the package is developed/tested only against that exact toolchain. It has not been validated on other 0.15.x point releases, 0.14.x, or nightly Zig.
 - **Testnet-grade, pre-1.0 (`version = "0.1.0"`).** This is the code a validator runs on Solana **testnet**. It has not been run, or specifically hardened, for mainnet-beta value-at-risk conditions as a standalone library outside that validator's operational envelope.
 - **Not independently security-audited.** The correctness evidence here is KAT-based (byte-exact match against published/independent vectors) and "lives in a validator that holds consensus parity" — that is strong differential and operational evidence, but it is not a substitute for a professional, independent cryptographic security audit. None has been performed on this package as a standalone artifact.
 - **The Ed25519 "strict"/batch API is not externally exposed.** `verifyStrict`, `verifyBatchStrict`, `verifyLenientCofactorless`, `doubleBaseMul`, and `signPureZig` exist in `src/ed25519/root.zig` but are not re-exported by `src/root.zig` in this revision — see the note in [Usage](#usage).
-- **The consensus Ed25519 path is deliberately NOT the strict/AVX-512 path.** `ed25519.zig`'s `verify()` is bare `std.crypto` (cofactored) on purpose: routing Solana's consensus transaction-verification path through a `verify_strict`-style verifier once caused a live `bank_hash` divergence in Vexor (documented in `ed25519.zig`'s source comments). If you build something that needs strict/canonical-only signature acceptance, that is a different behavior than this package's default `verify()` — know which one you're calling.
+- **The consensus Ed25519 path is strict verification, matching Agave.** `ed25519.zig`'s `verify()` routes to `verifyStrict`. An earlier revision of this code routed the consensus path through the cofactored `std.crypto` verifier instead, on the claim that Agave accepts small-order-R signatures strict verification rejects. That claim was wrong: Agave's actual `Signature::verify()` resolves to `verify_strict`. The incident that motivated the earlier, mistaken choice (a live `bank_hash` divergence in Vexor, documented in `ed25519.zig`'s source comments) came from a separate FFI `verify_strict` implementation's bug, not from strictness as a policy. `verify()` was corrected on 2026-07-29 and is now strict by default, matching the cluster.
 - **Machine-generated components are carried, not hand-verified line-by-line.** `bn254/poseidon_params.zig` (7,226 lines of round constants/MDS matrices) and `bn254/fiat_fp.zig` (2,032 lines, fiat-crypto's generated Montgomery reduction) are data/proof artifacts pinned by the KAT corpus, not independently re-derived by hand for this package.
 - **No published performance benchmarks yet.** The AVX-512 IFMA Ed25519 path and the `@Vector`-accelerated LtHash are architecturally fast (the point of using intrinsics/vectorization at all), but no formal benchmark suite or numbers are published in this repository as of this revision.
 
