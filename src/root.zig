@@ -20,6 +20,10 @@ pub const blake3 = @import("blake3.zig");
 // ── Signature verification ────────────────────────────────────────────────────
 pub const ed25519 = @import("ed25519.zig");
 pub const ed25519_precompile = @import("ed25519_precompile.zig");
+// Edwards25519 point decoding with curve25519-dalek (Agave) semantics. Use this,
+// not `std.crypto.ecc.Edwards25519.fromBytes`, wherever a compressed Edwards
+// point is decoded for consensus: the std accept set changes between Zig releases.
+pub const edwards_decode = @import("ed25519/edwards_decode.zig");
 pub const secp256k1 = @import("secp256k1.zig");
 pub const secp256r1 = @import("secp256r1.zig");
 
@@ -46,6 +50,7 @@ test {
     _ = @import("blake3.zig");
     _ = @import("ed25519.zig");
     _ = @import("ed25519/kat.zig");
+    _ = @import("ed25519/edwards_decode_kat.zig");
     _ = @import("ed25519_precompile.zig");
     _ = @import("secp256k1.zig");
     _ = @import("secp256r1.zig");

@@ -9,6 +9,7 @@
 const std = @import("std");
 
 const Ed25519 = std.crypto.sign.Ed25519;
+const edwards_decode = @import("ed25519/edwards_decode.zig");
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Program ID
@@ -181,27 +182,19 @@ pub const PrecompileError = error{
 // identity"), so `rejectLowOrder` is reused unchanged for A below, exactly
 // as P0-1 already used it for R.
 //
-// Known, deliberate, OUT-OF-SCOPE-for-this-fix divergence (documented, not
-// fixed): Zig's `Curve.fromBytes`/`rejectNonCanonical` reject a
-// non-canonical y-coordinate encoding (y >= 2^255-19) for both `A` and `R`;
-// dalek's `FieldElement::from_bytes` (curve25519-dalek-3.2.0/src/backend/
-// serial/u64/field.rs:331-356) does NOT — it silently accepts y >= p and
-// reduces implicitly through field arithmetic. This means Vexor is
-// stricter than Agave on point-encoding canonicality specifically (the
-// OPPOSITE direction from this fix's bug — reject-valid, not
-// accept-invalid). This is not touched here: (a) it is the SAME kind of
-// change (altering canonical-encoding acceptance) that caused the 2026-06-15
-// perf#1 divergence documented at the top of `ed25519.zig` in the live
-// validator's vex_crypto (routing the consensus path through a stricter
-// verifier caused Vexor to reject signatures Agave accepted), exactly the
-// class of change this codebase has been burned by before; (b) the
-// residual risk is narrow — non-canonical y only exists for y in [p,
-// 2^255-19), which decode to points with y in [0,18], almost entirely
-// low-order/torsion points BOTH sides already reject by a different
-// mechanism (dalek via `is_small_order`, Vexor via `rejectNonCanonical`);
-// (c) empirically, 0/19,292 corpus fixtures exercise a reject-valid outcome
-// under the fixed logic (see the 985/0 figure above). Flagged for a
-// follow-up, not guessed at here.
+// Non-canonical `A` (y >= 2^255-19) — RESOLVED 2026-12-07. This module used
+// to reject such a public key at decode (`Ed25519.PublicKey.fromBytes` runs
+// `rejectNonCanonical`), while Agave only decompresses it
+// (`VerificationKey::try_from`, solana-ed25519 0.2.4; dalek's
+// `FieldElement::from_bytes` reduces y >= p implicitly) and lets the
+// signature equation decide. This module was stricter than Agave for the
+// on-curve, large-order, non-canonical keys (y mod p in {3,4,5,6,9,10,14,15,
+// 16,18}). `A` is now decoded with `edwards_decode.decode`, a
+// statement-by-statement port of dalek's `decompress`, pinned by vectors
+// printed from the real crates (`zig build test-edwards-decode`,
+// `test-ed25519-precompile`).
+// `R` is unchanged: a non-canonical `R` is rejected by Agave too (it compares
+// the recomputed `R.compress()` with the signature bytes).
 // ─────────────────────────────────────────────────────────────────────────────
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -291,11 +284,9 @@ pub fn verify(
 
 /// Verify one Ed25519 (signature, pubkey, message) triple, matching
 /// ed25519-dalek 1.0.1's `verify_strict` (public.rs:283-319) byte-for-byte:
-///   1. `A`/`R` must be canonical point encodings and decode to curve
-///      points — Zig's `Curve.rejectNonCanonical` + `Curve.fromBytes`
-///      (unchanged from the prior cofactored path on this axis; see the
-///      "known, deliberate, out-of-scope" module-doc note above for the one
-///      place this is stricter than dalek, and why that's not fixed here).
+///   1. `A` and `R` must decode to curve points (dalek `decompress`, here
+///      `edwards_decode.decode`). `R` must also be a canonical encoding;
+///      `A` need not be (see "Point decoding" below).
 ///   2. Small-order `R` OR small-order `A` rejected — dalek public.rs:303
 ///      `signature_R.is_small_order() || self.1.is_small_order()`. P0-1
 ///      (2026-07-11) added this for R only; P0-2 (2026-07-17) adds it for A
@@ -326,18 +317,32 @@ pub fn verify(
 /// of the exact cofactor-style ambiguity this fix closes. This shape
 /// matches dalek's own non-strict `verify()`, `R.compress() ==
 /// signature.R` (public.rs:349).
+///
+/// Point decoding (2026-12-07): `A` and `R` are decoded with
+/// `edwards_decode.decode`, which is curve25519-dalek's `decompress`. `A` is
+/// NOT required to be a canonical encoding: Agave's
+/// `VerificationKey::try_from` (solana-ed25519 0.2.4
+/// `ed_sigs/verification_key.rs`, "non-canonical encodings MUST be accepted")
+/// only decompresses, so a public key with y >= 2^255-19 that is on the curve
+/// passes the decode stage and the signature is then judged by the equation,
+/// with the ORIGINAL key bytes in the hash. The earlier
+/// `Ed25519.PublicKey.fromBytes` call rejected such keys at decode. `R` must
+/// still be canonical; the byte comparison at the end enforces that exactly
+/// as dalek's does, and the explicit check before decoding is kept.
+///
+/// `error.InvalidPublicKey` marks the one failure Agave reports as
+/// `PrecompileError::InvalidPublicKey` (the key does not decode). `verify`
+/// reports every failure as `InvalidSignature`, as before.
 fn verifyEd25519Signature(
     signature: *const Ed25519.Signature,
     pubkey_bytes: *const [PUBKEY_SIZE]u8,
     msg: []const u8,
-) error{InvalidSignature}!void {
-    const pubkey = Ed25519.PublicKey.fromBytes(pubkey_bytes.*) catch
-        return error.InvalidSignature;
-    const a_point = Ed25519.Curve.fromBytes(pubkey.bytes) catch
-        return error.InvalidSignature;
+) error{ InvalidPublicKey, InvalidSignature }!void {
+    const a_point = edwards_decode.decode(pubkey_bytes.*) catch
+        return error.InvalidPublicKey;
 
     Ed25519.Curve.rejectNonCanonical(signature.r) catch return error.InvalidSignature;
-    const r_point = Ed25519.Curve.fromBytes(signature.r) catch
+    const r_point = edwards_decode.decode(signature.r) catch
         return error.InvalidSignature;
 
     // dalek verify_strict public.rs:303 — reject EITHER small-order R or
@@ -353,7 +358,7 @@ fn verifyEd25519Signature(
     // (public.rs:307-311): no domain separator, R then A then M.
     var h = std.crypto.hash.sha2.Sha512.init(.{});
     h.update(&signature.r);
-    h.update(&pubkey.bytes);
+    h.update(pubkey_bytes);
     h.update(msg);
     var hram64: [std.crypto.hash.sha2.Sha512.digest_length]u8 = undefined;
     h.final(&hram64);
@@ -825,5 +830,143 @@ test "P0-2: 100 fresh random sign+verify round trips still accept (broad dangero
         const buf = try buildRawIx(allocator, keypair.public_key.toBytes(), signature.toBytes(), &msg_buf);
         defer allocator.free(buf);
         try verify(buf, &.{buf});
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Point-decode parity KATs (2026-12-07). Expected results are what the real
+// Agave code returns: `agave_precompiles::ed25519::verify` from the
+// v4.5.0-rc.1 source, linked against solana-ed25519 0.2.4, run over one
+// single-signature instruction per vector (`P` lines of
+// ed25519/edwards_decode_dalek_vectors.txt). The decode-stage results for the
+// non-canonical public keys were also confirmed on a live Agave 4.5.0-rc.1
+// node through simulateTransaction (36 rows: on-curve y >= p keys return
+// Custom 2 InvalidSignature, off-curve keys return Custom 0 InvalidPublicKey).
+// ─────────────────────────────────────────────────────────────────────────────
+
+const dalek_vectors = @embedFile("ed25519/edwards_decode_dalek_vectors.txt");
+
+const AgaveResult = enum { ok, invalid_public_key, invalid_signature };
+
+const PrecompileVector = struct {
+    tag: []const u8,
+    data_buf: [512]u8,
+    data_len: usize,
+    want: AgaveResult,
+
+    fn data(self: *const PrecompileVector) []const u8 {
+        return self.data_buf[0..self.data_len];
+    }
+};
+
+const PrecompileVectorIter = struct {
+    lines: std.mem.TokenIterator(u8, .scalar),
+
+    fn init() PrecompileVectorIter {
+        return .{ .lines = std.mem.tokenizeScalar(u8, dalek_vectors, '\n') };
+    }
+
+    fn next(self: *PrecompileVectorIter) !?PrecompileVector {
+        while (self.lines.next()) |line| {
+            if (line.len < 2 or line[0] != 'P' or line[1] != ' ') continue;
+            var f = std.mem.tokenizeScalar(u8, line, ' ');
+            _ = f.next().?;
+            var v: PrecompileVector = undefined;
+            v.tag = f.next().?;
+            const hex = f.next().?;
+            v.data_len = hex.len / 2;
+            _ = try std.fmt.hexToBytes(v.data_buf[0..v.data_len], hex);
+            const res = f.next().?;
+            v.want = if (std.mem.eql(u8, res, "OK"))
+                .ok
+            else if (std.mem.eql(u8, res, "InvalidPublicKey"))
+                .invalid_public_key
+            else if (std.mem.eql(u8, res, "InvalidSignature"))
+                .invalid_signature
+            else
+                return error.UnexpectedVectorResult;
+            return v;
+        }
+        return null;
+    }
+};
+
+test "decode parity: precompile accept/reject equals Agave on every real-Agave vector" {
+    var it = PrecompileVectorIter.init();
+    var n: usize = 0;
+    var n_ok: usize = 0;
+    var n_bad_key: usize = 0;
+    while (try it.next()) |v| {
+        n += 1;
+        const d = v.data();
+
+        // 1. The precompile entry point: accept iff Agave accepts.
+        const got = verify(d, &.{d});
+        if (v.want == .ok) {
+            got catch |e| {
+                std.debug.print("precompile rejected a vector Agave accepts: {s} ({s})\n", .{ v.tag, @errorName(e) });
+                return e;
+            };
+            n_ok += 1;
+        } else {
+            std.testing.expectError(error.InvalidSignature, got) catch |e| {
+                std.debug.print("precompile accepted or mis-reported a vector Agave rejects: {s}\n", .{v.tag});
+                return e;
+            };
+        }
+
+        // 2. The stage at which it fails: a key Agave cannot decode is
+        // InvalidPublicKey, everything else is InvalidSignature.
+        const pk = d[DATA_START..][0..PUBKEY_SIZE];
+        const sig = Ed25519.Signature.fromBytes(d[DATA_START + PUBKEY_SIZE ..][0..SIGNATURE_SIZE].*);
+        const msg = d[DATA_START + PUBKEY_SIZE + SIGNATURE_SIZE ..];
+        const stage = verifyEd25519Signature(&sig, pk, msg);
+        switch (v.want) {
+            .ok => try stage,
+            .invalid_public_key => {
+                n_bad_key += 1;
+                std.testing.expectError(error.InvalidPublicKey, stage) catch |e| {
+                    std.debug.print("expected InvalidPublicKey on {s}\n", .{v.tag});
+                    return e;
+                };
+            },
+            .invalid_signature => std.testing.expectError(error.InvalidSignature, stage) catch |e| {
+                std.debug.print("expected InvalidSignature on {s}\n", .{v.tag});
+                return e;
+            },
+        }
+    }
+    // Counts of the vector file; a truncated file must not pass.
+    try std.testing.expectEqual(@as(usize, 274), n);
+    try std.testing.expectEqual(@as(usize, 23), n_ok);
+    try std.testing.expectEqual(@as(usize, 32), n_bad_key);
+}
+
+test "decode parity: non-canonical on-curve public key passes decode (Agave: InvalidSignature, not InvalidPublicKey)" {
+    // y = p + k for the ten k that give an on-curve, large-order point. Before
+    // 2026-12-07 these were rejected at decode by `PublicKey.fromBytes`.
+    const on_curve_k = [_]u8{ 3, 4, 5, 6, 9, 10, 14, 15, 16, 18 };
+    // y = p + k for the k that are off the curve: these stay InvalidPublicKey.
+    const off_curve_k = [_]u8{ 2, 7, 8, 11, 12, 13, 17 };
+
+    // Any well-formed signature: R = base point, S = 1.
+    var sig_bytes: [SIGNATURE_SIZE]u8 = @splat(0);
+    _ = try std.fmt.hexToBytes(sig_bytes[0..32], "5866666666666666666666666666666666666666666666666666666666666666");
+    sig_bytes[32] = 1;
+    const sig = Ed25519.Signature.fromBytes(sig_bytes);
+
+    for ([_]u8{ 0x7f, 0xff }) |top| {
+        for (on_curve_k) |k| {
+            var pk: [PUBKEY_SIZE]u8 = @splat(0xff);
+            pk[0] = 0xed + k;
+            pk[31] = top;
+            try std.testing.expectError(error.InvalidSignature, verifyEd25519Signature(&sig, &pk, "msg"));
+        }
+        for (off_curve_k) |k| {
+            var pk: [PUBKEY_SIZE]u8 = @splat(0xff);
+            pk[0] = 0xed + k;
+            pk[31] = top;
+            try std.testing.expectError(error.InvalidPublicKey, verifyEd25519Signature(&sig, &pk, "msg"));
+        }
     }
 }

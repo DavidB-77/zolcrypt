@@ -11,6 +11,12 @@ Entries here stay at the package-consumer level.
 
 ## Unreleased
 
+### Crypto
+#### Changes
+* **Edwards25519 point decoding now matches Agave.** New `edwards_decode` module (`src/ed25519/edwards_decode.zig`, exported from the package root), a statement-level port of curve25519-dalek 4.1.3 `CompressedEdwardsY::decompress`. It accepts a non-canonical y and x = 0 with the sign bit set, and adds no small-order or identity check, as Agave does. The Ed25519 precompile now decodes the public key with it, so an on-curve key with y >= p reaches the signature equation and fails there instead of being rejected at decode (the instruction fails either way). `verifyCore` uses it for the public key and for R. The standard library decoder is no longer used for this because its accept set changes between Zig releases. Tested against vectors printed by the real Agave crates: 5,261 decode vectors and 274 precompile vectors (23 accept, 251 reject), new step `test-edwards-decode`.
+* **Ed25519 strict verify rejects a non-canonical R.** `verifyStrict` now returns false when R's y is not below p, as Agave's `verify_dalek` does by comparing the recomputed `R.compress()` with the signature's R bytes. Lenient mode is unchanged. The new test `AGAVE VECTORS: verifyStrict accepts exactly what Agave verify_dalek accepts` runs the 274 precompile vectors from the real Agave crates (23 accept).
+* **NOTICE** now declares the dalek port and carries the full curve25519-dalek 4.1.3 BSD-3-Clause license text.
+
 ## 0.2.0
 ### Crypto
 #### Changes

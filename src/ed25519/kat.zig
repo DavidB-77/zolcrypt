@@ -196,3 +196,41 @@ test "MATRIX: stdlib-cofactored vs strict vs lenient verdicts are pinned (local-
     }
     std.debug.print("[KAT c] 3-way semantic matrix: {d} vectors pinned (stdlib-cofactored/strict/lenient)\n", .{matrix.len});
 }
+
+// ── (d) Real-Agave verdicts: verifyStrict == verify_dalek (2026-12-07) ─────
+// The `P` lines of edwards_decode_dalek_vectors.txt hold one ed25519
+// precompile instruction each ([2-byte header][14-byte offsets][pubkey 32]
+// [signature 64][message]) and the result of the real Agave v4.5.0-rc.1
+// `agave_precompiles::ed25519::verify`, i.e. solana-ed25519 0.2.4
+// `VerificationKey::try_from` + `verify_dalek`. Transaction signature
+// verification in Agave is the same `verify_dalek` rule, so `verifyStrict`
+// must accept exactly the vectors Agave accepts. The set includes every
+// small-order point, every non-canonical y, the three x = 0 / sign-bit-set
+// encodings (as A and as R) and mixed-order keys with valid signatures.
+test "AGAVE VECTORS: verifyStrict accepts exactly what Agave verify_dalek accepts" {
+    const vectors = @embedFile("edwards_decode_dalek_vectors.txt");
+    var lines = std.mem.tokenizeScalar(u8, vectors, '\n');
+    var n: usize = 0;
+    var n_ok: usize = 0;
+    while (lines.next()) |line| {
+        if (line.len < 2 or line[0] != 'P' or line[1] != ' ') continue;
+        var f = std.mem.tokenizeScalar(u8, line, ' ');
+        _ = f.next().?;
+        const tag = f.next().?;
+        const hex = f.next().?;
+        const want = std.mem.eql(u8, f.next().?, "OK");
+        var buf: [512]u8 = undefined;
+        const data = try std.fmt.hexToBytes(buf[0 .. hex.len / 2], hex);
+        const pk = data[16..48];
+        const sig = data[48..112];
+        const msg = data[112..];
+        n += 1;
+        if (want) n_ok += 1;
+        std.testing.expectEqual(want, core.verifyStrict(sig, pk, msg)) catch |e| {
+            std.debug.print("verifyStrict differs from Agave on '{s}' (Agave accepts: {})\n", .{ tag, want });
+            return e;
+        };
+    }
+    try std.testing.expectEqual(@as(usize, 274), n);
+    try std.testing.expectEqual(@as(usize, 23), n_ok);
+}

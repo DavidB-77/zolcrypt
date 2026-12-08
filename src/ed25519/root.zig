@@ -50,6 +50,7 @@
 //!      `Signature::verify()`, and is what the consensus `verify()` and
 //!      `verifyShred` both use now.
 const std = @import("std");
+const edwards_decode = @import("edwards_decode.zig");
 const builtin = @import("builtin");
 
 // avx512 implementation relies on LLVM-specific intrinsics (vpmadd52
@@ -264,11 +265,21 @@ fn verifyCore(sig: *const [64]u8, pubkey: *const [32]u8, message: []const u8, mo
 
     Edwards25519.scalar.rejectNonCanonical(s) catch return false;
 
-    const a = Edwards25519.fromBytes(pubkey.*) catch return false;
-    const expected_r = Edwards25519.fromBytes(r) catch return false;
+    // Decode with dalek semantics (edwards_decode.zig), not the standard
+    // library decoder: a non-canonical y is accepted here, as Agave's
+    // `VerificationKey::try_from` and `verify_dalek` do.
+    const a = edwards_decode.decode(pubkey.*) catch return false;
+    const expected_r = edwards_decode.decode(r) catch return false;
 
     if (mode == .strict) {
         if (isLowOrder(a) or isLowOrder(expected_r)) return false;
+        // Agave `verify_dalek` compares the recomputed `R.compress()` with the
+        // signature's R BYTES, which rejects every non-canonical encoding of
+        // R. The point comparison below is the same test once R's encoding is
+        // known to be canonical: y < p is checked here, and the only other
+        // non-canonical form (x = 0 with the sign bit set) is a low-order
+        // point, already rejected on the line above.
+        if (!edwards_decode.isCanonicalY(r)) return false;
     }
 
     var h = Sha512.init(.{});
