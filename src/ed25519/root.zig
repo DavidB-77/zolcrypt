@@ -273,6 +273,13 @@ fn verifyCore(sig: *const [64]u8, pubkey: *const [32]u8, message: []const u8, mo
 
     if (mode == .strict) {
         if (isLowOrder(a) or isLowOrder(expected_r)) return false;
+        // Agave `verify_dalek` compares the recomputed `R.compress()` with the
+        // signature's R BYTES, which rejects every non-canonical encoding of
+        // R. The point comparison below is the same test once R's encoding is
+        // known to be canonical: y < p is checked here, and the only other
+        // non-canonical form (x = 0 with the sign bit set) is a low-order
+        // point, already rejected on the line above.
+        if (!edwards_decode.isCanonicalY(r)) return false;
     }
 
     var h = Sha512.init(.{});
