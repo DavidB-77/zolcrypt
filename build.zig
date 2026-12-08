@@ -25,6 +25,7 @@ pub fn build(b: *std.Build) void {
         .{ .name = "test-ed25519-core", .root = "src/ed25519/kat.zig", .desc = "Pure-Zig ed25519 core: wycheproof + ACCEPT + 3-way strictness matrix" },
         .{ .name = "test-ed25519-crosscheck", .root = "src/ed25519/crosscheck.zig", .desc = "Ed25519 generic-vs-AVX512-IFMA backend cross-consistency (+ std oracle)" },
         .{ .name = "test-ed25519-fuzz", .root = "src/ed25519/fuzz.zig", .desc = "Ed25519 adversarial/edge/fuzz: malformed inputs never panic, garbage → reject" },
+        .{ .name = "test-edwards-decode", .root = "src/ed25519/edwards_decode_kat.zig", .desc = "Edwards25519 point decoder: real curve25519-dalek / Agave vectors (5,261 decode, 274 precompile)" },
         .{ .name = "test-ed25519-precompile", .root = "src/ed25519_precompile.zig", .desc = "Ed25519SigVerify precompile parser + batch verify" },
         .{ .name = "test-secp256k1", .root = "src/secp256k1.zig", .desc = "secp256k1 ECDSA-Keccak recover + eth-address precompile" },
         .{ .name = "test-secp256r1", .root = "src/secp256r1.zig", .desc = "secp256r1 (P-256) SIMD-0075 precompile + low-S" },
