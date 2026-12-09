@@ -2,19 +2,17 @@ zolcrypt — the pure-Zig, FFI-free cryptography a live Solana validator runs.
 Copyright (c) 2026 the Vexor authors.
 Licensed under the Apache License, Version 2.0 (see LICENSE).
 
-zolcrypt is the cryptographic leaf extracted, unmodified, from the Vexor
+zolcrypt is the cryptographic leaf extracted from the Vexor
 validator (an independent, Zig-native Solana validator). Every module here is
-`std`-only — zero C FFI, zero external build graph. It is the exact code that
-runs in production and votes on Solana testnet, and its outputs are gated
-byte-for-byte against the canonical reference implementations by the KATs
-carried alongside it.
+`std`-only — zero C FFI, zero external build graph. The carried KATs check
+its outputs byte-for-byte against the canonical reference implementations.
 
 These components were written in Zig using the Apache-2.0 projects below as
 REFERENCE IMPLEMENTATIONS and DIFFERENTIAL TEST ORACLES — reading their source,
 reimplementing the behavior in Zig, and verifying bit-for-bit against their
-published vectors. zolcrypt links NONE of their code at runtime. The one exception
-is the Edwards25519 point decoder, a statement-level port of curve25519-dalek
-(BSD-3-Clause), declared with its license text at the end of this file.
+published vectors. zolcrypt links none of those clients' code at runtime.
+Carried and ported source, including the Edwards25519 point decoder and
+Zig standard-library BLAKE3, is attributed below.
 
 
 ═══════════════════════════════════════════════════════════════════════════════
@@ -105,7 +103,10 @@ byte-exact-gated (src/bn254/kat.zig).
 3. BLAKE3, LtHash, and the precompiles
 ═══════════════════════════════════════════════════════════════════════════════
 
-  BLAKE3 (src/blake3.zig) — a thin wrapper over pure-Zig std.crypto.hash.Blake3.
+  BLAKE3 (src/blake3.zig, src/blake3_v3.zig) — Zig 0.17.1 standard-library
+  streaming BLAKE3, copyright Zig contributors, MIT (Expat), backported to
+  Zig 0.15.2 with Vexor's SIMD XOF batching. The complete MIT text is in
+  src/blake3_v3.zig.
   LtHash (src/lthash.zig) — the 2048-byte / 1024-lane u16 lattice hash used in
   bank-hash computation; @Vector-accelerated (vpaddw/vpsubw on AVX-512), matching
   Agave's lattice-hash account accumulator semantics.
