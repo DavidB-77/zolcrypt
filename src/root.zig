@@ -14,7 +14,7 @@
 // ── Hashes / core types ───────────────────────────────────────────────────────
 pub const hash_mod = @import("hash.zig");
 pub const lthash_mod = @import("lthash.zig");
-/// Pure-Zig stdlib BLAKE3 (the accountLtHash hot path in the validator).
+/// Pure-Zig BLAKE3 with batched extendable output on supported SIMD targets.
 pub const blake3 = @import("blake3.zig");
 
 // ── Signature verification ────────────────────────────────────────────────────
@@ -48,6 +48,7 @@ test {
     _ = @import("hash.zig");
     _ = @import("lthash.zig");
     _ = @import("blake3.zig");
+    _ = @import("blake3_v3.zig");
     _ = @import("ed25519.zig");
     _ = @import("ed25519/kat.zig");
     _ = @import("ed25519/edwards_decode_kat.zig");

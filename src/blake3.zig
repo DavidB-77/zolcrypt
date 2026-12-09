@@ -1,9 +1,4 @@
-//! Vexor BLAKE3 wrapper — pure-Zig stdlib BLAKE3.
-//!
-//! ITEM K (2026-05-04): The load-bearing accountLtHash BLAKE3 hot path in
-//! src/vex_svm/bank.zig is routed through this wrapper, which is std.crypto's
-//! pure-Zig BLAKE3. (The former Firedancer Ballet AVX-512 FFI backend was
-//! removed 2026-07-12 — Vexor now runs a fully FFI-free crypto leaf.)
+//! Zig standard-library BLAKE3 backport with Vexor's SIMD XOF batching.
 
 const std = @import("std");
 
@@ -11,8 +6,7 @@ pub const Backend = enum { stdlib };
 
 pub const active_backend: Backend = .stdlib;
 
-// Pure-Zig stdlib BLAKE3. Exposes .init(.{}) → .update(data) → .final(out).
-pub const Blake3 = std.crypto.hash.Blake3;
+pub const Blake3 = @import("blake3_v3.zig").Blake3;
 
 // ── Boot-time self-test hook ──────────────────────────────────────────────────
 // Historically cross-validated stdlib vs the Ballet FFI backend at boot. With
@@ -86,7 +80,7 @@ test "BLAKE3: incremental (chunked) update equals one-shot" {
     var si: usize = 0;
     while (i < buf.len) {
         const step = @min(steps[si % steps.len], buf.len - i);
-        h2.update(buf[i .. i + step]);
+        try h2.writer().writeAll(buf[i .. i + step]);
         i += step;
         si += 1;
     }
@@ -101,4 +95,49 @@ test "BLAKE3: empty input matches the len-0 vector via runBalletSelfTest boot ho
     h.final(&out);
     try testing.expectEqualSlices(u8, &hx32("af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"), &out);
     try testing.expectEqual(Backend.stdlib, active_backend);
+}
+
+const xof_len = 2048;
+const max_input_len = 1024 * 1024;
+
+fn checkXofParity(input: []const u8) !void {
+    errdefer std.debug.print("BLAKE3 XOF mismatch for {d} input bytes\n", .{input.len});
+    var expected: [xof_len]u8 = undefined;
+    var actual: [xof_len]u8 = undefined;
+    std.crypto.hash.Blake3.hash(input, &expected, .{});
+    Blake3.hash(input, &actual, .{});
+    try std.testing.expectEqualSlices(u8, &expected, &actual);
+
+    var old = std.crypto.hash.Blake3.init(.{});
+    var new = Blake3.init(.{});
+    const split_sizes = [_]usize{ 1, 63, 65, 897, 2048, 4097 };
+    var rest = input;
+    var split: usize = 0;
+    while (rest.len != 0) : (split += 1) {
+        const len = @min(rest.len, split_sizes[split % split_sizes.len]);
+        old.update(rest[0..len]);
+        new.update(rest[0..len]);
+        rest = rest[len..];
+    }
+    old.update(rest);
+    new.update(rest);
+    var old_split: [xof_len]u8 = undefined;
+    old.final(&old_split);
+    new.final(&actual);
+    try std.testing.expectEqualSlices(u8, &expected, &old_split);
+    try std.testing.expectEqualSlices(u8, &expected, &actual);
+}
+
+test "BLAKE3 v3: 2048-byte XOF parity for one-shot and split updates" {
+    const input = try testing.allocator.alloc(u8, max_input_len);
+    fillPattern(input);
+    defer std.testing.allocator.free(input);
+
+    const short_count = 4201;
+    const long_sizes = [_]usize{ 5000, 8191, 8192, 8193, 65536, 100000, max_input_len };
+    for (0..short_count) |len| try checkXofParity(input[0..len]);
+    for (long_sizes) |len| try checkXofParity(input[0..len]);
+    std.debug.print("PASS BLAKE3 XOF: {d}/{d} sizes in both update modes\n", .{
+        short_count + long_sizes.len, short_count + long_sizes.len,
+    });
 }

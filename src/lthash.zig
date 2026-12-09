@@ -1,4 +1,5 @@
 const std = @import("std");
+const Blake3 = @import("blake3.zig").Blake3;
 
 // @prov:crypto.lthash
 /// Vexor 2048-byte Lattice Hash (LtHash).
@@ -41,6 +42,55 @@ pub const LtHash = struct {
         return @ptrCast(&self.elements);
     }
 };
+
+// The Vexor size sweep measured this slower band before SIMD XOF batching.
+// Keep the legacy path on targets where batching is unavailable.
+const legacy_blake3_min_data_len: usize = 3065;
+const legacy_blake3_max_data_len: usize = 8183;
+
+/// Hash an account's lamports, data, executable flag, owner and address.
+/// Zero-lamport accounts contribute the additive identity.
+pub fn accountLtHash(
+    pubkey: *const [32]u8,
+    owner: *const [32]u8,
+    lamports: u64,
+    executable: bool,
+    data: []const u8,
+) LtHash {
+    if (lamports == 0) return LtHash.init();
+    if (!Blake3.has_batched_xof and
+        data.len >= legacy_blake3_min_data_len and data.len <= legacy_blake3_max_data_len)
+    {
+        return accountLtHashWithBlake3(std.crypto.hash.Blake3, pubkey, owner, lamports, executable, data);
+    }
+    return accountLtHashWithBlake3(Blake3, pubkey, owner, lamports, executable, data);
+}
+
+inline fn accountLtHashWithBlake3(
+    comptime Hasher: type,
+    pubkey: *const [32]u8,
+    owner: *const [32]u8,
+    lamports: u64,
+    executable: bool,
+    data: []const u8,
+) LtHash {
+    var b3 = Hasher.init(.{});
+    var lamports_le: [8]u8 = undefined;
+    std.mem.writeInt(u64, &lamports_le, lamports, .little);
+    b3.update(&lamports_le);
+    b3.update(data);
+    b3.update(&[_]u8{@intFromBool(executable)});
+    b3.update(owner);
+    b3.update(pubkey);
+
+    var out: [2048]u8 = undefined;
+    b3.final(&out);
+    var lt: LtHash = undefined;
+    for (&lt.elements, 0..) |*element, i| {
+        element.* = std.mem.readInt(u16, out[i * 2 ..][0..2], .little);
+    }
+    return lt;
+}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // TESTS — algebraic properties of the LtHash accumulator (@Vector path).
@@ -168,4 +218,66 @@ test "LtHash.asBytes aliases the 2048-byte element buffer (LE u16 view)" {
     try testing.expectEqual(@as(u8, 0x02), bytes[1]);
     try testing.expectEqual(@as(u8, 0x03), bytes[2046]);
     try testing.expectEqual(@as(u8, 0x04), bytes[2047]);
+}
+
+const xof_len = 2048;
+const max_input_len = 1024 * 1024;
+
+test "LtHash: account known answers" {
+    const input = try testing.allocator.alloc(u8, max_input_len);
+    for (input, 0..) |*byte, i| byte.* = @intCast(i % 251);
+    defer std.testing.allocator.free(input);
+
+    const owner: [32]u8 = @splat(0x5a);
+    const pubkey: [32]u8 = @splat(0xc3);
+    const lamports = 0x0123456789abcdef;
+    // SHA-256 of the 2048-byte XOF output from BLAKE3's b3sum 1.2.0.
+    // Input: little-endian lamports, repeating 0..250 data, executable flag,
+    // owner, and pubkey. The executable flag alternates across the cases.
+    const cases = [_]struct { len: usize, sha256: *const [64]u8 }{
+        .{ .len = 0, .sha256 = "961287ff1ea6b0a14222630384b72877b1f57a6fb6be7d08da58e811e8e3c96a" },
+        .{ .len = 1, .sha256 = "d670b169412c746797b0e507f5c1347b864c25fd8593f0b68522d1c724b1198f" },
+        .{ .len = 165, .sha256 = "bcbbf78954edfb041f96cfd725b15b0ae44c5fee8d586443fb85a81a08472f6c" },
+        .{ .len = 1024, .sha256 = "e6f21c1b549caced38ee20d6ce53ca69cd01b3a487b6e4475593504a1bb93e71" },
+        .{ .len = 3762, .sha256 = "b9e571e70ff82b7654ea54f5a6bdaf2fd374350ee594118fc9cd2dba47e715df" },
+        .{ .len = 10240, .sha256 = "710e3b516e811ebf59532cbcf75d8f379e17c11488e6460d72ac577a6ca8a377" },
+        .{ .len = max_input_len, .sha256 = "f1cf13e90861f2037de66316fe00093fd8e83793635f6bde053e4ce1131dd3ed" },
+    };
+    for (cases, 0..) |case, index| {
+        errdefer std.debug.print("Account LtHash mismatch at {d} data bytes\n", .{case.len});
+        const lt_hash = accountLtHash(&pubkey, &owner, lamports, index % 2 != 0, input[0..case.len]);
+        var bytes: [xof_len]u8 = undefined;
+        for (lt_hash.elements, 0..) |lane, i| {
+            std.mem.writeInt(u16, bytes[i * 2 ..][0..2], lane, .little);
+        }
+        var actual: [32]u8 = undefined;
+        std.crypto.hash.sha2.Sha256.hash(&bytes, &actual, .{});
+        var expected: [32]u8 = undefined;
+        _ = try std.fmt.hexToBytes(&expected, case.sha256);
+        try std.testing.expectEqualSlices(u8, &expected, &actual);
+    }
+    std.debug.print("PASS account LtHash: {d}/{d} sizes\n", .{ cases.len, cases.len });
+}
+
+test "LtHash: both backends agree at the size-selection boundaries" {
+    const first = legacy_blake3_min_data_len;
+    const last = legacy_blake3_max_data_len;
+    const sizes = [_]usize{ first - 1, first, first + 1, last - 1, last, last + 1 };
+    const pubkey: [32]u8 = @splat(0xc3);
+    const owner: [32]u8 = @splat(0x5a);
+    var input: [last + 1]u8 = undefined;
+    for (&input, 0..) |*byte, i| byte.* = @intCast(i % 251);
+
+    for (sizes) |size| {
+        errdefer std.debug.print("Account LtHash boundary mismatch at {d} data bytes\n", .{size});
+        const data = input[0..size];
+        const old = accountLtHashWithBlake3(std.crypto.hash.Blake3, &pubkey, &owner, 42, true, data);
+        const new = accountLtHashWithBlake3(Blake3, &pubkey, &owner, 42, true, data);
+        const selected = accountLtHash(&pubkey, &owner, 42, true, data);
+        try testing.expectEqualSlices(u16, &old.elements, &new.elements);
+        try testing.expectEqualSlices(u16, &old.elements, &selected.elements);
+    }
+    const zero = accountLtHash(&pubkey, &owner, 0, true, &input);
+    try testing.expectEqualSlices(u16, &LtHash.init().elements, &zero.elements);
+    std.debug.print("PASS Account LtHash selection boundaries: {d}/{d} sizes\n", .{ sizes.len, sizes.len });
 }
