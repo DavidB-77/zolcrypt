@@ -124,7 +124,7 @@ production. `src/ed25519/crosscheck.zig` proves they cannot diverge by:
 
 ## Expected results (this revision)
 
-Produced with `zig-0.15.2`, cores 28-31, `nice -n 19 ionice -c3 taskset`:
+Produced with Zig 0.15.2:
 
 ```
 Build Summary: 21/21 steps succeeded; 190/191 tests passed; 1 skipped     (Debug)
@@ -157,10 +157,10 @@ Per-module breakdown (Debug):
 ## Running individual gates
 
 ```sh
-nice -n 19 ionice -c3 taskset -c 28-31 zig build test-ed25519-crosscheck
-nice -n 19 ionice -c3 taskset -c 28-31 zig build test-ed25519-crosscheck -Doptimize=ReleaseSafe  # runs the IFMA arm
-nice -n 19 ionice -c3 taskset -c 28-31 zig build test-bn254-fuzz
-nice -n 19 ionice -c3 taskset -c 28-31 zig build test-ed25519-fuzz
+zig build test-ed25519-crosscheck
+zig build test-ed25519-crosscheck -Doptimize=ReleaseSafe  # runs the IFMA arm
+zig build test-bn254-fuzz
+zig build test-ed25519-fuzz
 ```
 
 ## Adding a new primitive

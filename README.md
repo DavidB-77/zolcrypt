@@ -1,8 +1,8 @@
 # zolcrypt
 
-**The pure-Zig, FFI-free cryptography that a live Solana validator runs, extracted with its byte-exactness proof carried alongside it.**
+**The pure-Zig, FFI-free cryptography from an independent Zig Solana validator, with its byte-exactness tests included.**
 
-`zolcrypt` is the cryptographic leaf of **Vexor**, an independent, Zig-native Solana validator, carved out as a standalone, dependency-free Zig package. Every module in this repository is `std`-only: **zero C FFI, zero vendored `.a`/`.so` archives, zero external build graph.** It implements the primitives a Solana validator needs to verify transaction signatures, run `alt_bn128`/Poseidon syscalls, and compute the account lattice hash that feeds `bank_hash`. It also ships the Known-Answer-Test (KAT) corpus that proves each one byte-exact against independent reference implementations.
+`zolcrypt` is the cryptographic leaf of **[Vexor](https://github.com/DavidB-77/vexor)**, an independent, Zig-native Solana validator, carved out as a standalone, dependency-free Zig package. Every module in this repository is `std`-only: **zero C FFI, zero vendored `.a`/`.so` archives, zero external build graph.** It implements the primitives a Solana validator needs to verify transaction signatures, run `alt_bn128`/Poseidon syscalls, and compute the account lattice hash that feeds `bank_hash`. It also ships the Known-Answer-Test (KAT) corpus that proves each one byte-exact against independent reference implementations.
 
 This is not a from-scratch, never-before-seen cryptography library, and it does not claim to be. It is a **byte-compatibility artifact**: code written in Zig, informed by reading Agave, Firedancer Ballet, and Syndica's Sig as reference implementations and differential oracles, reimplementing their behavior, and gating every output against published/independent vectors. See [`NOTICE`](NOTICE) for the full, file-by-file attribution ledger. It is the authoritative source for "who wrote what," and this README summarizes it but does not replace it.
 
@@ -39,7 +39,7 @@ This is not a from-scratch, never-before-seen cryptography library, and it does 
 - **SHA-256-backed core types**: `Hash`, `Pubkey`, `Signature`.
 - **Precompiles**: parsers/verifiers for the three Solana signature-verification precompile programs: `Ed25519SigVerify111...`, `KeccakSecp256k1...`, and `Secp256r1SigVerify...` (SIMD-0075).
 
-**Provenance, in one sentence:** this code was extracted from Vexor's `src/vex_crypto/` leaf, the stack that ships in Vexor's production binary and votes on Solana testnet today, and is republished here unmodified as a standalone Zig package, *not* copied at runtime from any other project. Some numeric floors (a field-arithmetic backend, a fiat-crypto artifact, a KAT corpus) are carried verbatim from Apache-2.0/MIT-licensed upstream projects and are credited as such; the orchestration, API surface, group law, pairing, Poseidon parameter conversion, and precompile logic are Vexor-authored. The full breakdown is in [`NOTICE`](NOTICE).
+**Provenance, in one sentence:** this code was extracted from Vexor's `src/vex_crypto/` leaf and is maintained here as a standalone Zig package. Vexor is offline during the Alpenglow rebuild and is not currently voting. Some numeric floors (a field-arithmetic backend, a fiat-crypto artifact, a KAT corpus) are carried verbatim from Apache-2.0/MIT-licensed upstream projects and are credited as such; the orchestration, API surface, group law, pairing, Poseidon parameter conversion, and precompile logic are Vexor-authored. The full breakdown is in [`NOTICE`](NOTICE).
 
 ## Why it exists / who it's for
 
@@ -362,7 +362,7 @@ Several modules carry inline `@prov:crypto.<domain>` comment tags at the top of 
 
 - **No BLS12-381.** The BLS12-381 syscall module in Vexor's source tree (`bls12_381.zig` / `bls12_381_syscall.zig`) links the vendored `blst` C library via FFI. It was deliberately **not** extracted into this package — `zolcrypt` is FFI-free by construction, and a pure-Zig BLS12-381 implementation does not exist here yet. See [Roadmap](#roadmap).
 - **Zig 0.15.2 pinned, not portable across Zig versions.** `build.zig.zon` sets `minimum_zig_version = "0.15.2"` and the package is developed/tested only against that exact toolchain. It has not been validated on other 0.15.x point releases, 0.14.x, or nightly Zig.
-- **Testnet-grade, pre-1.0 (`version = "0.1.0"`).** This is the code a validator runs on Solana **testnet**. It has not been run, or specifically hardened, for mainnet-beta value-at-risk conditions as a standalone library outside that validator's operational envelope.
+- **Testnet-grade, pre-1.0 (`version = "0.1.0"`).** The package originated in Vexor’s validator code. It has not been run, or specifically hardened, for mainnet-beta value-at-risk conditions as a standalone library outside that validator's operational envelope.
 - **Not independently security-audited.** The correctness evidence here is KAT-based (byte-exact match against published/independent vectors) and "lives in a validator that holds consensus parity" — that is strong differential and operational evidence, but it is not a substitute for a professional, independent cryptographic security audit. None has been performed on this package as a standalone artifact.
 - **The Ed25519 "strict"/batch API is not externally exposed.** `verifyStrict`, `verifyBatchStrict`, `verifyLenientCofactorless`, `doubleBaseMul`, and `signPureZig` exist in `src/ed25519/root.zig` but are not re-exported by `src/root.zig` in this revision — see the note in [Usage](#usage).
 - **The consensus Ed25519 path is strict verification, matching Agave.** `ed25519.zig`'s `verify()` routes to `verifyStrict`. An earlier revision of this code routed the consensus path through the cofactored `std.crypto` verifier instead, on the claim that Agave accepts small-order-R signatures strict verification rejects. That claim was wrong: Agave's actual `Signature::verify()` resolves to `verify_strict`. The incident that motivated the earlier, mistaken choice (a live `bank_hash` divergence in Vexor, documented in `ed25519.zig`'s source comments) came from a separate FFI `verify_strict` implementation's bug, not from strictness as a policy. `verify()` was corrected on 2026-07-29 and is now strict by default, matching the cluster.
@@ -401,7 +401,7 @@ This package reimplements behavior from, and in some components carries verbatim
 
 ## Contributing
 
-This package tracks Vexor's live, in-production crypto leaf. Correctness changes here are expected to be gated the same way the existing code is: KAT-first, byte-exact against an independent published reference, with `zig build test` passing under both Debug and `ReleaseSafe` before a change is proposed. If you're adding a new primitive, follow the existing per-module `zig build test-<name>` pattern in `build.zig` so it gets its own named, individually runnable gate rather than being folded silently into `test-root`.
+This package was extracted from Vexor's crypto leaf. Correctness changes here are expected to be gated the same way the existing code is: KAT-first, byte-exact against an independent published reference, with `zig build test` passing under both Debug and `ReleaseSafe` before a change is proposed. If you're adding a new primitive, follow the existing per-module `zig build test-<name>` pattern in `build.zig` so it gets its own named, individually runnable gate rather than being folded silently into `test-root`.
 
 ---
 

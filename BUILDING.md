@@ -104,13 +104,9 @@ zig fmt --check src build.zig
 
 ## Shared-host build discipline
 
-The reference machine is a shared box. Builds and tests here are pinned to a
-dedicated core set at low CPU/IO priority so a long fuzz run never starves other
-work — **run one build/test at a time**, never in parallel:
+Run the test suite in Debug and ReleaseSafe:
 
 ```sh
-nice -n 19 ionice -c3 taskset -c 28-31 zig build test
-nice -n 19 ionice -c3 taskset -c 28-31 zig build test -Doptimize=ReleaseSafe
+zig build test
+zig build test -Doptimize=ReleaseSafe
 ```
-
-Adjust the core list (`-c 28-31`) to whatever is free on your host.
